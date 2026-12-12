@@ -1,5 +1,5 @@
 'use strict';
-// PowerScope stress-test UI controller. Loaded after app.js; reuses $ / toast.
+// WattViz stress-test UI controller. Loaded after app.js; reuses $ / toast.
 
 let stressDuration = 30;
 let stressTemp = 88;
@@ -181,7 +181,7 @@ function exportReport() {
   const blob = new Blob([csv], { type: 'text/csv;charset=utf-8' });
   const a = document.createElement('a');
   a.href = URL.createObjectURL(blob);
-  a.download = 'PowerScope-stress-' + Date.now() + '.csv';
+  a.download = 'WattViz-stress-' + Date.now() + '.csv';
   a.click();
   setTimeout(() => URL.revokeObjectURL(a.href), 2000);
   toast('报告已导出');
