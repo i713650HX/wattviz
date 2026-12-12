@@ -1,5 +1,5 @@
 'use strict';
-// PowerScope - whole-machine power monitor and performance-release diagnostics.
+// WattViz - whole-machine power monitor and performance-release diagnostics.
 // Main process: sampling loop, IPC bridge, diagnosis engine.
 // All log text is ASCII-only on purpose (Windows console safe).
 
@@ -50,7 +50,7 @@ function setIgpuLoad(on) {
 }
 stress.onIgpuRequest = setIgpuLoad;
 
-function log(...a) { console.log('[PowerScope]', ...a); }
+function log(...a) { console.log('[WattViz]', ...a); }
 
 function createWindow() {
   win = new BrowserWindow({
