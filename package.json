@@ -1,0 +1,50 @@
+{
+  "name": "powerscope",
+  "version": "1.2.1",
+  "description": "PowerScope - whole-machine power monitor and performance-release diagnostics",
+  "main": "main.js",
+  "author": "PowerScope",
+  "license": "MIT",
+  "scripts": {
+    "start": "electron ."
+  },
+  "build": {
+    "appId": "com.powerscope.app",
+    "productName": "PowerScope",
+    "directories": {
+      "output": "dist"
+    },
+    "files": [
+      "main.js",
+      "preload.js",
+      "collector.js",
+      "stress-manager.js",
+      "renderer/**/*",
+      "icon.png"
+    ],
+    "extraResources": [
+      {
+        "from": "collect.ps1",
+        "to": "collect.ps1"
+      },
+      {
+        "from": "build-worker/cuda-worker.exe",
+        "to": "cuda-worker.exe"
+      }
+    ],
+    "win": {
+      "target": "nsis",
+      "icon": "icon.png"
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "deleteAppDataOnUninstall": false
+    }
+  },
+  "devDependencies": {
+    "electron": "28.3.3",
+    "electron-builder": "24.13.3"
+  }
+}
