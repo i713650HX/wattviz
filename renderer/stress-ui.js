@@ -1,0 +1,255 @@
+'use strict';
+// PowerScope stress-test UI controller. Loaded after app.js; reuses $ / toast.
+
+let stressDuration = 30;
+let stressTemp = 88;
+let stressSamples = [];
+let stressRunning = false;
+let stressReport = null;
+
+function setSeg(segId, value) {
+  document.querySelectorAll('#' + segId + ' button').forEach((b) => {
+    b.classList.toggle('on', Number(b.dataset.v) === Number(value));
+  });
+}
+
+function stressCanvas() {
+  const cv = $('stressChart');
+  if (!cv) return;
+  const dpr = window.devicePixelRatio || 1;
+  const rect = cv.getBoundingClientRect();
+  if (!rect.width) return;
+  cv.width = rect.width * dpr;
+  cv.height = rect.height * dpr;
+  const ctx = cv.getContext('2d');
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  const W = rect.width, H = rect.height;
+  const padL = 36, padR = 10, padT = 12, padB = 20;
+  const iw = W - padL - padR, ih = H - padT - padB;
+  ctx.clearRect(0, 0, W, H);
+  ctx.font = '10px -apple-system, Segoe UI, sans-serif';
+  const cInk3 = cssVar('--ink-3', '#a1a1a6');
+  const cBorder = cssVar('--card-border', '#e6e8eb');
+  const cAccent = cssVar('--accent', '#0071e3');
+  const cPurple = cssVar('--purple', '#8e5cf7');
+  ctx.fillStyle = cInk3;
+  ctx.textAlign = 'right';
+  const maxW = Math.max(60, ...stressSamples.map((s) => Math.max(s.gpuW || 0, s.whole || 0)));
+  const yTop = Math.ceil(maxW / 20) * 20 || 60;
+  // grid + axis
+  for (let i = 0; i <= 4; i++) {
+    const y = padT + (ih * i / 4);
+    ctx.strokeStyle = cBorder;
+    ctx.beginPath(); ctx.moveTo(padL, y); ctx.lineTo(W - padR, y); ctx.stroke();
+    ctx.fillText(String(Math.round(yTop * (4 - i) / 4)), padL - 6, y + 3);
+  }
+  if (stressSamples.length < 2) return;
+  const n = stressSamples.length;
+  const xOf = (i) => padL + (iw * i / Math.max(1, n - 1));
+  const yOf = (v) => padT + ih - (Math.min(v, yTop) / yTop) * ih;
+  function line(key, color, width) {
+    ctx.strokeStyle = color; ctx.lineWidth = width || 2;
+    ctx.beginPath();
+    stressSamples.forEach((s, i) => {
+      const v = s[key];
+      if (v == null || !isFinite(v)) return;
+      const x = xOf(i), y = yOf(v);
+      i === 0 ? ctx.moveTo(x, y) : ctx.lineTo(x, y);
+    });
+    ctx.stroke();
+  }
+  line('whole', cPurple, 2);
+  line('gpuW', cAccent, 2.2);
+}
+
+function renderStressSample(s) {
+  stressSamples.push(s);
+  if (stressSamples.length > 300) stressSamples.shift();
+  $('sGpuW').textContent = fmt(s.gpuW, 1);
+  $('sGpuUtil').textContent = fmt(s.gpuUtil, 0);
+  $('sGpuTemp').textContent = fmt(s.gpuTemp, 0);
+  $('sGpuClock').textContent = fmt(s.gpuClock, 0);
+  $('sCpuLoad').textContent = fmt(s.cpuLoad, 0);
+  if (s.wholeTier === 'estimated' && s.wholeLow != null && s.wholeHigh != null) {
+    $('sWhole').textContent = Math.round(s.wholeLow) + '–' + Math.round(s.wholeHigh);
+  } else {
+    $('sWhole').textContent = s.whole != null ? fmt(s.whole, 0) : '--';
+  }
+  $('sWholeTier').textContent = s.wholeTier === 'exact' ? '实测' : s.wholeTier === 'estimated' ? '估算区间' : '--';
+  $('stressClock').textContent = fmt(s.t, 0) + 's';
+  const pct = stressDuration > 0 ? Math.min(100, (s.t / stressDuration) * 100) : 0;
+  $('stressBar').style.width = pct.toFixed(1) + '%';
+  stressCanvas();
+}
+
+function renderReport(r) {
+  stressReport = r;
+  if (!r || r.error) { toast('测试无有效数据'); return; }
+  $('reportPanel').classList.remove('hide');
+  $('reportReason').textContent = '持续 ' + r.seconds + 's · ' + (r.reason || '');
+  const v = $('reportVerdict');
+  v.textContent = r.verdict || '--';
+  v.className = 'verdict' + (/Thermal|limited/i.test(r.verdict || '') ? ' warn' : '');
+  $('rGpuSteady').textContent = fmt(r.power.gpuSteady, 1);
+  $('rGpuPeak').textContent = fmt(r.power.gpuPeak, 1);
+  const p = r.power;
+  if (p.wholeTier === 'estimated' && p.wholeLow != null && p.wholeHigh != null) {
+    $('rWholeSteady').textContent = Math.round(p.wholeLow) + '–' + Math.round(p.wholeHigh);
+    $('rWholeNote').textContent = '估算区间 · 插电无系统功率计，拔电可读取电池实测';
+  } else if (p.wholeSteady != null) {
+    $('rWholeSteady').textContent = fmt(p.wholeSteady, 0);
+    $('rWholeNote').textContent = '峰值 ' + fmt(p.wholePeak, 0) + ' W · 电池计实测';
+  } else {
+    $('rWholeSteady').textContent = '--';
+    $('rWholeNote').textContent = '无整机读数';
+  }
+  $('rTempPeak').textContent = fmt(r.thermal.peak, 0);
+  $('rTempSteady').textContent = fmt(r.thermal.steady, 0);
+  $('rClockDrop').textContent = fmt(r.clock.dropPct, 1);
+  $('rClockPeak').textContent = fmt(r.clock.peak, 0);
+  $('rClockSteady').textContent = fmt(r.clock.steady, 0);
+  $('reportHint').textContent = '基于 ' + r.samples + ' 次采样，稳态取后 60% 数据';
+}
+
+function setStressRunning(on) {
+  stressRunning = on;
+  $('btnStressStart').disabled = on;
+  $('btnStressStop').disabled = !on;
+  document.querySelectorAll('.load-opt input').forEach((i) => { i.disabled = on; });
+  document.querySelectorAll('.seg button').forEach((b) => { b.disabled = on; });
+}
+
+async function startStress() {
+  const mode = {
+    dgpu: $('optDgpu').checked,
+    igpu: $('optIgpu').checked,
+    cpu: $('optCpu').checked
+  };
+  if (!mode.dgpu && !mode.igpu && !mode.cpu) { toast('请至少选择一项负载'); return; }
+  savePref({ loads: mode });
+  if (mode.dgpu) {
+    const ready = await PS.stressWorkerReady();
+    if (!ready) { toast('独显负载组件缺失'); return; }
+  }
+  stressSamples = [];
+  stressReport = null;
+  $('reportPanel').classList.add('hide');
+  $('stressBar').style.width = '0%';
+  const r = await PS.stressStart({ mode, duration: stressDuration, tempCeiling: stressTemp });
+  if (!r || !r.ok) { toast('启动失败: ' + (r && r.error ? r.error : '未知错误')); return; }
+  setStressRunning(true);
+  toast('满载测试已开始');
+}
+
+async function stopStress() {
+  await PS.stressStop();
+  toast('正在停止并生成报告…');
+}
+
+function exportReport() {
+  if (!stressReport || stressReport.error) { toast('暂无报告'); return; }
+  const r = stressReport;
+  const rows = [
+    ['metric', 'value', 'unit'],
+    ['duration_s', r.seconds, 's'],
+    ['samples', r.samples, 'count'],
+    ['reason', r.reason, ''],
+    ['mode_dgpu', r.mode.dgpu ? 1 : 0, ''],
+    ['mode_igpu', r.mode.igpu ? 1 : 0, ''],
+    ['mode_cpu', r.mode.cpu ? 1 : 0, ''],
+    ['gpu_power_steady', r.power.gpuSteady, 'W'],
+    ['gpu_power_peak', r.power.gpuPeak, 'W'],
+    ['gpu_temp_peak', r.thermal.peak, 'C'],
+    ['gpu_temp_steady', r.thermal.steady, 'C'],
+    ['gpu_clock_peak', r.clock.peak, 'MHz'],
+    ['gpu_clock_steady', r.clock.steady, 'MHz'],
+    ['gpu_clock_drop', r.clock.dropPct, '%'],
+    ['whole_steady_mid', r.power.wholeSteady == null ? '' : r.power.wholeSteady, 'W'],
+    ['whole_est_low', r.power.wholeLow == null ? '' : r.power.wholeLow, 'W'],
+    ['whole_est_high', r.power.wholeHigh == null ? '' : r.power.wholeHigh, 'W'],
+    ['whole_peak', r.power.wholePeak == null ? '' : r.power.wholePeak, 'W'],
+    ['whole_source', r.power.wholeTier || '', ''],
+    ['verdict', r.verdict, '']
+  ];
+  // Raw samples
+  rows.push([], ['t_s', 'gpu_W', 'gpu_temp_C', 'gpu_util_pct', 'gpu_clock_MHz', 'cpu_load_pct', 'whole_W_mid', 'whole_est_low', 'whole_est_high', 'whole_tier']);
+  stressSamples.forEach((s) => rows.push([s.t, s.gpuW, s.gpuTemp, s.gpuUtil, s.gpuClock, s.cpuLoad, s.whole == null ? '' : s.whole, s.wholeLow == null ? '' : s.wholeLow, s.wholeHigh == null ? '' : s.wholeHigh, s.wholeTier]));
+  const csv = '\ufeff' + rows.map((row) => row.map((c) => {
+    const v = String(c == null ? '' : c);
+    return /[",\n]/.test(v) ? '"' + v.replace(/"/g, '""') + '"' : v;
+  }).join(',')).join('\r\n');
+  const blob = new Blob([csv], { type: 'text/csv;charset=utf-8' });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = 'PowerScope-stress-' + Date.now() + '.csv';
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+  toast('报告已导出');
+}
+
+function initStress() {
+  // Restore persisted stress-test settings.
+  const prefs = loadPrefs();
+  if ([10, 30, 60, 120].includes(Number(prefs.duration))) {
+    stressDuration = Number(prefs.duration);
+  }
+  if ([80, 88, 95].includes(Number(prefs.temp))) {
+    stressTemp = Number(prefs.temp);
+  }
+  if (prefs.loads && typeof prefs.loads === 'object') {
+    ['dgpu', 'igpu', 'cpu'].forEach((k) => {
+      if (typeof prefs.loads[k] === 'boolean') $('opt' + k[0].toUpperCase() + k.slice(1)).checked = prefs.loads[k];
+    });
+  }
+  setSeg('durSeg', stressDuration);
+  setSeg('tempSeg', stressTemp);
+  $('ceilingLabel').textContent = stressTemp;
+
+  document.querySelectorAll('.view-tab').forEach((tab) => {
+    tab.addEventListener('click', () => {
+      document.querySelectorAll('.view-tab').forEach((t) => t.classList.toggle('active', t === tab));
+      const v = tab.dataset.view;
+      $('view-monitor').classList.toggle('hide', v !== 'monitor');
+      $('view-stress').classList.toggle('hide', v !== 'stress');
+      if (v === 'stress') setTimeout(stressCanvas, 60);
+    });
+  });
+  document.querySelectorAll('#durSeg button').forEach((b) => b.addEventListener('click', () => {
+    stressDuration = Number(b.dataset.v); setSeg('durSeg', stressDuration);
+    savePref({ duration: stressDuration });
+  }));
+  document.querySelectorAll('#tempSeg button').forEach((b) => b.addEventListener('click', () => {
+    stressTemp = Number(b.dataset.v); setSeg('tempSeg', stressTemp);
+    $('ceilingLabel').textContent = stressTemp;
+    savePref({ temp: stressTemp });
+  }));
+  $('btnStressStart').addEventListener('click', startStress);
+  $('btnStressStop').addEventListener('click', stopStress);
+  $('btnExportReport').addEventListener('click', exportReport);
+  PS.onStressSample(renderStressSample);
+  PS.onStressState((state) => {
+    // Intermediate notes (collect warnings etc.) have no running/report field.
+    // Only a terminal state (running:false with a report, or explicit reason)
+    // should end the UI session.
+    if (state.running === true) return;
+    if (state.report) {
+      setStressRunning(false);
+      $('stressClock').textContent = '已停止';
+      $('stressBar').style.width = '100%';
+      renderReport(state.report);
+    } else if (state.reason) {
+      setStressRunning(false);
+      $('stressClock').textContent = '已停止';
+      toast(state.reason);
+    }
+    // state.note -> ignore (intermediate diagnostic)
+  });
+  let rz;
+  window.addEventListener('resize', () => { clearTimeout(rz); rz = setTimeout(stressCanvas, 120); });
+}
+
+if (document.readyState === 'loading') {
+  document.addEventListener('DOMContentLoaded', initStress);
+} else {
+  initStress();
+}
