@@ -1,0 +1,235 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="light">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>PowerScope 功耗罗盘</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <!-- Custom titlebar -->
+  <header class="titlebar">
+    <div class="tb-left">
+      <span class="tb-logo">◉</span>
+      <span class="tb-name">PowerScope</span>
+      <span class="tb-sub">功耗罗盘</span>
+    </div>
+    <div class="tb-center">
+      <span id="statusDot" class="status-dot"></span>
+      <span id="statusText">正在采样…</span>
+    </div>
+    <div class="tb-right">
+      <button id="btnTheme" class="tb-btn" title="切换深色/浅色主题">☾</button>
+      <button id="btnReload" class="tb-btn" title="立即刷新">⟳</button>
+      <button id="btnMin" class="tb-btn" title="最小化">−</button>
+      <button id="btnMax" class="tb-btn" title="最大化">□</button>
+      <button id="btnClose" class="tb-btn close" title="关闭">×</button>
+    </div>
+  </header>
+
+  <!-- View tabs -->
+  <nav class="view-tabs">
+    <button class="view-tab active" data-view="monitor">实时监测</button>
+    <button class="view-tab" data-view="stress">满载功耗测试 <span class="tab-badge">BETA</span></button>
+  </nav>
+
+  <main class="scroll" id="view-monitor">
+    <!-- Hero: whole-machine power -->
+    <section class="hero">
+      <div class="hero-main">
+        <div class="hero-label">整机实时功耗 <span class="tier-badge unknown" id="wholeTierDot" title="数据来源">检测中</span></div>
+        <div class="hero-value"><span id="wholeValue">--</span><span class="hero-unit">W</span></div>
+        <div class="hero-source" id="wholeSource">正在读取数据…</div>
+      </div>
+      <div class="hero-side">
+        <div class="badge-row">
+          <span class="badge" id="badgePower">电源 --</span>
+          <span class="badge" id="badgePlan">计划 --</span>
+        </div>
+        <div class="hero-note" id="wholeNote"></div>
+      </div>
+    </section>
+
+    <!-- Metric cards -->
+    <section class="cards">
+      <div class="card">
+        <div class="card-head"><span class="card-icon gpu">▣</span><span>GPU 功耗</span><span class="tier" id="gpuTier">实测</span></div>
+        <div class="card-value"><span id="gpuValue">--</span><span class="unit">W</span></div>
+        <div class="card-foot" id="gpuFoot">--</div>
+      </div>
+      <div class="card">
+        <div class="card-head"><span class="card-icon cpu">▤</span><span>CPU 负载</span><span class="tier">实测</span></div>
+        <div class="card-value"><span id="cpuValue">--</span><span class="unit">%</span></div>
+        <div class="card-foot" id="cpuFoot">--</div>
+      </div>
+      <div class="card">
+        <div class="card-head"><span class="card-icon batt">▯</span><span>电池</span><span class="tier">实测</span></div>
+        <div class="card-value"><span id="battValue">--</span><span class="unit">%</span></div>
+        <div class="card-foot" id="battFoot">--</div>
+      </div>
+      <div class="card">
+        <div class="card-head"><span class="card-icon temp">◔</span><span>GPU 温度</span><span class="tier">实测</span></div>
+        <div class="card-value"><span id="tempValue">--</span><span class="unit">°C</span></div>
+        <div class="card-foot" id="tempFoot">--</div>
+      </div>
+    </section>
+
+    <!-- Chart -->
+    <section class="panel chart-panel">
+      <div class="panel-head">
+        <div class="panel-title">功耗曲线 <span class="panel-sub">最近 4 分钟</span></div>
+        <div class="legend">
+          <span class="lg"><i class="lg-c whole"></i>整机 <em class="lg-est">估算中值</em></span>
+          <span class="lg"><i class="lg-c gpu"></i>GPU 实测</span>
+          <span class="lg"><i class="lg-c cpu"></i>CPU 负载</span>
+        </div>
+      </div>
+      <div class="chart-wrap">
+        <canvas id="chart"></canvas>
+        <div class="chart-empty" id="chartEmpty">采样中…</div>
+      </div>
+      <div class="chart-axis"><span>4 分钟前</span><span>现在</span></div>
+    </section>
+
+    <!-- Diagnostics -->
+    <section class="panel">
+      <div class="panel-head">
+        <div class="panel-title">性能释放诊断 <span class="panel-sub">基于当前硬件读数</span></div>
+        <button id="btnDiag" class="ghost-btn">重新诊断</button>
+      </div>
+      <div id="diagList" class="diag-list">
+        <div class="diag-loading">正在分析…</div>
+      </div>
+    </section>
+
+    <!-- GPU detail -->
+    <section class="panel">
+      <div class="panel-head">
+        <div class="panel-title">GPU 功率墙 <span class="panel-sub" id="gpuName">--</span></div>
+      </div>
+      <div id="gpuWall" class="wall-box">等待 GPU 数据…</div>
+    </section>
+
+    <!-- Footer -->
+    <footer class="footer">
+      <div>数据来自本机硬件读数，不上传任何信息。整机功耗在插电时为估算值，拔电后读取电池计量的真实值。</div>
+      <div class="footer-sub">散热与性能释放建议仅供参考，改电压/功率前请确认硬件支持。</div>
+    </footer>
+  </main>
+
+  <!-- Stress test view -->
+  <main class="scroll hide" id="view-stress">
+    <section class="stress-intro">
+      <div class="stress-intro-icon">⚡</div>
+      <div>
+        <div class="stress-intro-title">满载功耗测试</div>
+        <div class="stress-intro-desc">把硬件拉到真实满载，测量持续功耗、温度与频率稳定性。所有数据来自本机传感器，不编造读数。</div>
+      </div>
+    </section>
+
+    <!-- Safety banner -->
+    <div class="safety-banner">
+      <span class="safety-ico">!</span>
+      <span>满载会让机器发热、耗电。默认温度上限 <b id="ceilingLabel">88</b>°C，达到后自动停止。请确保散热口无遮挡。</span>
+    </div>
+
+    <section class="panel">
+      <div class="panel-head"><div class="panel-title">1. 选择负载 <span class="panel-sub">可多选，同时运行</span></div></div>
+      <div class="load-grid">
+        <label class="load-opt" id="optDgpuWrap">
+          <input type="checkbox" id="optDgpu" checked>
+          <div class="load-opt-body">
+            <div class="load-opt-name">▣ NVIDIA 独显 <span class="load-tag" id="dgpuTag">CUDA</span></div>
+            <div class="load-opt-desc">PTX 计算核心，占满 GPU 全部流处理器。本机：RTX 4050 Laptop</div>
+          </div>
+        </label>
+        <label class="load-opt" id="optIgpuWrap">
+          <input type="checkbox" id="optIgpu" checked>
+          <div class="load-opt-body">
+            <div class="load-opt-name">▧ 集成显卡 <span class="load-tag alt">WebGL</span></div>
+            <div class="load-opt-desc">重计算着色器，压满核显（双显卡机器两个 GPU 同时跑）</div>
+          </div>
+        </label>
+        <label class="load-opt" id="optCpuWrap">
+          <input type="checkbox" id="optCpu" checked>
+          <div class="load-opt-body">
+            <div class="load-opt-name">▤ CPU 全核 <span class="load-tag alt">多线程</span></div>
+            <div class="load-opt-desc">每个逻辑核心跑满整数运算，测 CPU 侧功耗释放</div>
+          </div>
+        </label>
+      </div>
+    </section>
+
+    <section class="panel">
+      <div class="panel-head"><div class="panel-title">2. 测试参数</div></div>
+      <div class="param-row">
+        <div class="param-item">
+          <label>持续时长</label>
+          <div class="seg" id="durSeg">
+            <button data-v="10">10s</button>
+            <button data-v="30" class="on">30s</button>
+            <button data-v="60">60s</button>
+            <button data-v="120">120s</button>
+          </div>
+        </div>
+        <div class="param-item">
+          <label>温度上限 <span class="param-hint">°C</span></label>
+          <div class="seg" id="tempSeg">
+            <button data-v="80">80</button>
+            <button data-v="88" class="on">88</button>
+            <button data-v="95">95</button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <div class="stress-actions">
+      <button id="btnStressStart" class="primary-btn">开始满载测试</button>
+      <button id="btnStressStop" class="danger-btn" disabled>立即停止</button>
+      <span id="stressClock" class="stress-clock">--</span>
+    </div>
+
+    <!-- Live readouts during the test -->
+    <section class="panel stress-live" id="stressLivePanel">
+      <div class="panel-head"><div class="panel-title">实时读数</div></div>
+      <div class="live-grid">
+        <div class="live-cell"><div class="live-label">GPU 功耗</div><div class="live-val"><span id="sGpuW">--</span><small>W</small></div></div>
+        <div class="live-cell"><div class="live-label">GPU 利用率</div><div class="live-val"><span id="sGpuUtil">--</span><small>%</small></div></div>
+        <div class="live-cell"><div class="live-label">GPU 温度</div><div class="live-val"><span id="sGpuTemp">--</span><small>°C</small></div></div>
+        <div class="live-cell"><div class="live-label">GPU 频率</div><div class="live-val"><span id="sGpuClock">--</span><small>MHz</small></div></div>
+        <div class="live-cell"><div class="live-label">CPU 负载</div><div class="live-val"><span id="sCpuLoad">--</span><small>%</small></div></div>
+        <div class="live-cell"><div class="live-label">整机 <span id="sWholeTier" class="mini-tier">--</span></div><div class="live-val"><span id="sWhole">--</span><small>W</small></div></div>
+      </div>
+      <div class="stress-chart-wrap"><canvas id="stressChart"></canvas></div>
+      <div class="stress-progress"><div class="stress-progress-bar" id="stressBar"></div></div>
+    </section>
+
+    <!-- Report -->
+    <section class="panel report-panel hide" id="reportPanel">
+      <div class="panel-head"><div class="panel-title">测试报告 <span class="panel-sub" id="reportReason">--</span></div></div>
+      <div class="verdict" id="reportVerdict">--</div>
+      <div class="report-grid">
+        <div class="rep-cell"><div class="rep-label">GPU 稳态功耗</div><div class="rep-val"><span id="rGpuSteady">--</span> W</div><div class="rep-sub">峰值 <span id="rGpuPeak">--</span> W</div></div>
+        <div class="rep-cell"><div class="rep-label">整机稳态功耗</div><div class="rep-val"><span id="rWholeSteady">--</span> W</div><div class="rep-sub" id="rWholeNote">峰值 -- W</div></div>
+        <div class="rep-cell"><div class="rep-label">最高温度</div><div class="rep-val"><span id="rTempPeak">--</span> °C</div><div class="rep-sub">稳态 <span id="rTempSteady">--</span> °C</div></div>
+        <div class="rep-cell"><div class="rep-label">频率回落</div><div class="rep-val"><span id="rClockDrop">--</span> %</div><div class="rep-sub"><span id="rClockPeak">--</span> → <span id="rClockSteady">--</span> MHz</div></div>
+      </div>
+      <div class="report-actions">
+        <button id="btnExportReport" class="ghost-btn">导出报告 CSV</button>
+        <span class="report-hint" id="reportHint"></span>
+      </div>
+    </section>
+
+    <footer class="footer">
+      <div>独显负载通过 CUDA 驱动接口执行，集显负载通过 WebGL 着色器执行，CPU 负载通过多线程执行。均为真实计算，不是空转。</div>
+      <div class="footer-sub">插电状态下整机功耗为「GPU 实测 + CPU 估算 + 平台基线」；拔电后读取电池计量的真实整机功耗。</div>
+    </footer>
+  </main>
+
+  <!-- toast -->
+  <div id="toast" class="toast"></div>
+
+  <script src="app.js"></script>
+  <script src="stress-ui.js"></script>
+</body>
+</html>
