@@ -1,5 +1,5 @@
 'use strict';
-// PowerScope collector - gathers GPU / system / power data.
+// WattViz collector - gathers GPU / system / power data.
 // All log text is ASCII-only on purpose (Windows console safe).
 
 const { execFile } = require('child_process');
