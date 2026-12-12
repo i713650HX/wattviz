@@ -1,0 +1,36 @@
+# Dependencies
+node_modules/
+
+# Build output
+dist/
+*.blockmap
+builder-debug.yml
+
+# PyInstaller temp dirs (the compiled cuda-worker.exe in build-worker/ IS kept)
+build-worker-tmp/
+build-worker-spec/
+build-worker/*.spec
+
+# Python
+__pycache__/
+*.pyc
+*.pyo
+
+# Electron / logs
+*.log
+npm-debug.log*
+
+# Editor / OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+
+# WorkBuddy project data
+.workbuddy/
+
+# Local screenshots / scratch
+_shot.js
+_devshot.png
+_darkshot.png
+docs/screenshots/
