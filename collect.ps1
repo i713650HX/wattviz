@@ -1,4 +1,4 @@
-# PowerScope data collector - outputs one JSON object to stdout.
+# WattViz data collector - outputs one JSON object to stdout.
 # All script text is ASCII-only on purpose (Windows console GBK safe).
 $ErrorActionPreference = 'SilentlyContinue'
 [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding $false
