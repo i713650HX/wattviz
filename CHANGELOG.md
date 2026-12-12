@@ -1,11 +1,14 @@
 # Changelog
 
-All notable changes to PowerScope are documented in this file.
+All notable changes to WattViz are documented in this file.
 
-## [1.2.1] - 2026-12-12
+## [1.3.0] - 2026-12-12
+
+### Changed
+- **Renamed from PowerScope to WattViz.** All branding, installer name, app ID, GitHub repository (`i713650HX/wattviz`) and download links updated.
 
 ### Added
-- Dark / light theme toggle (☾ / ☀ in titlebar); charts follow the active theme. Theme choice persists across restarts.
+- Dark / light theme toggle (☾ / ☀ in titlebar); charts follow the active theme. Theme choice persists across restarts (key `wattviz.prefs`).
 - Persisted stress-test settings: duration, temperature ceiling, and load selection are remembered.
 - Admin elevation guidance: when a GPU power-limit change needs administrator rights, the diagnostic action offers a one-click "restart as admin" flow instead of failing silently.
 
