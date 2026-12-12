@@ -1,5 +1,5 @@
 'use strict';
-// PowerScope stress-test engine.
+// WattViz stress-test engine.
 // Manages three independent loads:
 //   dGPU  - compiled cuda-worker.exe (PTX FMA kernel, full NVIDIA GPU load)
 //   iGPU  - a hidden BrowserWindow running a heavy WebGL shader
@@ -111,7 +111,7 @@ class StressManager {
     this.cudaProc.on('exit', (code) => {
       this.onState({ note: 'cuda worker exit code=' + code + ' out=' + lastOut.slice(0, 160) + ' running=' + this.running });
     });
-    console.log('[PowerScope] cuda worker spawned:', this.workerPath, 'pid', this.cudaProc.pid);
+    console.log('[WattViz] cuda worker spawned:', this.workerPath, 'pid', this.cudaProc.pid);
     return { ok: true };
   }
 
