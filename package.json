@@ -1,16 +1,16 @@
 {
-  "name": "powerscope",
-  "version": "1.2.1",
-  "description": "PowerScope - whole-machine power monitor and performance-release diagnostics",
+  "name": "wattviz",
+  "version": "1.3.0",
+  "description": "WattViz - whole-machine power monitor and performance-release diagnostics",
   "main": "main.js",
-  "author": "PowerScope",
+  "author": "WattViz",
   "license": "MIT",
   "scripts": {
     "start": "electron ."
   },
   "build": {
-    "appId": "com.powerscope.app",
-    "productName": "PowerScope",
+    "appId": "com.wattviz.app",
+    "productName": "WattViz",
     "directories": {
       "output": "dist"
     },
