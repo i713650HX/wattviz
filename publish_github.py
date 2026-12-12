@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# Publish PowerScope to GitHub in one shot.
+# Publish WattViz to GitHub in one shot.
 # Creates repo, uploads source files (from git), creates a release, uploads installer.
 # Python 3 standard library only. All output English (Windows console safe).
 #
@@ -20,21 +20,21 @@ import urllib.error
 import urllib.parse
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-REPO_NAME = "powerscope"
-VERSION = "1.2.1"
+REPO_NAME = "wattviz"
+VERSION = "1.3.0"
 TAG = "v" + VERSION
-INSTALLER = "PowerScope-Setup-" + VERSION + ".exe"
+INSTALLER = "WattViz-Setup-" + VERSION + ".exe"
 API = "https://api.github.com"
 INSTALLER_SEARCH = [
     os.environ.get("INSTALLER_PATH", ""),
-    os.path.join(HERE, "dist", "PowerScope Setup " + VERSION + ".exe"),
+    os.path.join(HERE, "dist", "WattViz Setup " + VERSION + ".exe"),
     os.path.join(HERE, "dist", INSTALLER),
-    os.path.join("E:\\", "软件工具", "安装版", "PowerScope", INSTALLER),
+    os.path.join("E:\\", "软件工具", "安装版", "WattViz", INSTALLER),
 ]
-REPO_DESC = "PowerScope - whole-machine power monitor, performance diagnostics and real full-load stress test for Windows"
+REPO_DESC = "WattViz - whole-machine power monitor, performance diagnostics and real full-load stress test for Windows"
 
-RELEASE_BODY = """PowerScope v{VERSION} - honest whole-machine power monitoring and real full-load stress testing
-（PowerScope v{VERSION} — 诚实的整机功耗监测与真实满载压力测试）
+RELEASE_BODY = """WattViz v{VERSION} - honest whole-machine power monitoring and real full-load stress testing
+（WattViz v{VERSION} — 诚实的整机功耗监测与真实满载压力测试）
 
 ## Download（下载）
 - {INSTALLER} — Windows x64, NSIS installer
@@ -51,7 +51,7 @@ This app is not code-signed (individual developer, no commercial certificate). S
 （本软件未做代码签名（个人开发者，无商业证书）。SmartScreen / 浏览器 / 杀毒软件可能提示「未知发布者」，这是正常的。核对上面的 SHA256——一致即未被篡改。）
 
 ## About this release（关于此版本）
-PowerScope reads what the hardware actually exposes and labels everything else honestly:
+WattViz reads what the hardware actually exposes and labels everything else honestly:
 
 - **Real-time monitoring**: GPU power/temp/clock/utilization via nvidia-smi, CPU load, battery charge/discharge, power plan, live power chart.
 - **Honest whole-system power**: exact from the battery fuel gauge on battery; on AC a conservative **estimate range** with a clear badge (Windows exposes no system wattmeter on AC). No fake precise numbers.
@@ -59,7 +59,7 @@ PowerScope reads what the hardware actually exposes and labels everything else h
 - **Themes & persistence**: light/dark themes, saved stress-test settings.
 - **Admin elevation guidance**: one-click restart-as-admin when raising the GPU power limit.
 
-v1.2.1 adds dark mode, persisted settings and admin elevation guidance. v1.2.0 replaced the misleading single AC estimate with a conservative range.
+v1.3.0 adds dark mode, persisted settings and admin elevation guidance. v1.2.0 replaced the misleading single AC estimate with a conservative range.
 
 Full changelog: CHANGELOG.md. Usage guide: 使用说明.md.
 
@@ -103,7 +103,7 @@ def api_request(method, url, token, body=None, headers=None, raw=False, timeout=
     h = {
         "Accept": "application/vnd.github+json",
         "Authorization": "Bearer " + token,
-        "User-Agent": "PowerScope-Publisher/1.0",
+        "User-Agent": "WattViz-Publisher/1.0",
         "X-GitHub-Api-Version": "2022-11-28",
     }
     if headers:
@@ -228,7 +228,7 @@ def main():
     print("[4/5] Creating release " + TAG + " and uploading installer...")
     code, rel = api_request("POST", API + "/repos/" + repo_full + "/releases", token, {
         "tag_name": TAG,
-        "name": "PowerScope v" + VERSION,
+        "name": "WattViz v" + VERSION,
         "body": build_release_body(),
         "draft": False,
         "prerelease": False,
@@ -279,7 +279,7 @@ def main():
             print("  WARN upload failed (HTTP %s): %s" % (code, str(res)[:300]))
 
     api_request("PATCH", API + "/repos/" + repo_full + "/releases/" + str(release_id), token, {
-        "draft": False, "prerelease": False, "name": "PowerScope v" + VERSION, "body": build_release_body(),
+        "draft": False, "prerelease": False, "name": "WattViz v" + VERSION, "body": build_release_body(),
     })
     print("[5/5] Done.")
     print("Repository : https://github.com/" + repo_full)
