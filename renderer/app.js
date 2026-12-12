@@ -1,5 +1,5 @@
 'use strict';
-// PowerScope renderer. All UI text is Chinese for the user; code text ASCII.
+// WattViz renderer. All UI text is Chinese for the user; code text ASCII.
 
 const $ = (id) => document.getElementById(id);
 let latest = null;
@@ -18,7 +18,7 @@ function cssVar(name, fallback) {
 }
 
 // Persist UI preferences in localStorage (theme, stress test settings).
-const PREFS_KEY = 'powerscope.prefs';
+const PREFS_KEY = 'wattviz.prefs';
 function loadPrefs() {
   try { return JSON.parse(localStorage.getItem(PREFS_KEY) || '{}') || {}; }
   catch (_) { return {}; }
