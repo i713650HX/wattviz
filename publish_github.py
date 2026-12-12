@@ -17,6 +17,7 @@ import sys
 import time
 import urllib.request
 import urllib.error
+import urllib.parse
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO_NAME = "powerscope"
@@ -211,10 +212,12 @@ def main():
             "content": read_b64(remote),
             "branch": "main",
         }
-        c, existing = api_request("GET", API + "/repos/" + repo_full + "/contents/" + remote + "?ref=main", token)
+        # Percent-encode non-ASCII path segments (e.g. Chinese doc filenames).
+        url_path = urllib.parse.quote(remote)
+        c, existing = api_request("GET", API + "/repos/" + repo_full + "/contents/" + url_path + "?ref=main", token)
         if c == 200 and isinstance(existing, dict) and existing.get("sha"):
             payload["sha"] = existing["sha"]
-        code, res = api_request("PUT", API + "/repos/" + repo_full + "/contents/" + remote, token, payload)
+        code, res = api_request("PUT", API + "/repos/" + repo_full + "/contents/" + url_path, token, payload)
         if code in (200, 201):
             ok += 1
             print("  OK   " + remote)
