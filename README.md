@@ -1,7 +1,7 @@
-# PowerScope 功耗罗盘
+# WattViz 功耗罗盘
 
-[![Version](https://img.shields.io/badge/version-1.2.1-blue.svg)](https://github.com/i713650HX/powerscope/releases/latest)
-[![Platform](https://img.shields.io/badge/platform-Windows%20x64-lightgrey.svg)](https://github.com/i713650HX/powerscope/releases/latest)
+[![Version](https://img.shields.io/badge/version-1.3.0-blue.svg)](https://github.com/i713650HX/wattviz/releases/latest)
+[![Platform](https://img.shields.io/badge/platform-Windows%20x64-lightgrey.svg)](https://github.com/i713650HX/wattviz/releases/latest)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
 
 一台 Windows 笔记本/台式机的**整机功耗监测 + 性能释放诊断 + 真实满载压力测试**工具。图形界面，零外部运行时依赖，不联网、不上传、不落盘。
@@ -24,7 +24,7 @@
 | 交流供电 | GPU 实测 + CPU 估算区间 + 平台基线 | 橙色「估算区间」角标 + `低–高 W` |
 | 无传感器 | 无数据 | `--` 并说明原因 |
 
-Windows 在插电状态下不向应用提供系统级功率计。与其拼一个看似精确的数字骗人，PowerScope 给一个**保守估算区间**——GPU 是真实读数，CPU 按负载给宽区间（满载约 45–90 W，取决于厂商功耗墙）。想知道真实整机功耗：**拔掉电源**，软件会直接读电池放电率。
+Windows 在插电状态下不向应用提供系统级功率计。与其拼一个看似精确的数字骗人，WattViz 给一个**保守估算区间**——GPU 是真实读数，CPU 按负载给宽区间（满载约 45–90 W，取决于厂商功耗墙）。想知道真实整机功耗：**拔掉电源**，软件会直接读电池放电率。
 
 ### 满载功耗测试（真实计算，不是空转）
 | 负载 | 实现方式 | 说明 |
@@ -47,19 +47,19 @@ Windows 在插电状态下不向应用提供系统级功率计。与其拼一个
 
 ## 下载与安装
 
-到 [Releases](https://github.com/i713650HX/powerscope/releases/latest) 下载最新的 `PowerScope-Setup-<版本>.exe`，双击安装即可（Windows x64）。安装后可创建桌面快捷方式。
+到 [Releases](https://github.com/i713650HX/wattviz/releases/latest) 下载最新的 `WattViz-Setup-<版本>.exe`，双击安装即可（Windows x64）。安装后可创建桌面快捷方式。
 
 本软件**未做代码签名**（个人开发者，无商业证书）。SmartScreen / 浏览器 / 杀毒软件可能提示「未知发布者」，属正常现象。请对照下方 SHA256 校验：一致即文件未被篡改。
 
-### 当前版本校验值（v1.2.1）
+### 当前版本校验值（v1.3.0）
 
 | 文件 | 大小（字节） | SHA256 |
 | --- | --- | --- |
-| `PowerScope-Setup-1.2.1.exe` | 84,299,297 | `89f29e573d707a3d26cb03ad87d043f79d8b02e25e3f01cc856b1bbb2fa9bfb6` |
+| `WattViz-Setup-1.3.0.exe` | 84,299,147 | `b10bd137946aba78cd9f720a59750e5ff7a7e8f3fe64521ea6ec87ac31bc8879` |
 
 校验方法（PowerShell）：
 ```powershell
-Get-FileHash "PowerScope-Setup-1.2.1.exe" -Algorithm SHA256
+Get-FileHash "WattViz-Setup-1.3.0.exe" -Algorithm SHA256
 ```
 
 ## 从源码构建
