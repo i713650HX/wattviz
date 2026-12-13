@@ -23,7 +23,11 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 REPO_NAME = "wattviz"
 VERSION = "1.0.0"
 TAG = "v" + VERSION
-INSTALLER = "WattViz Setup " + VERSION + ".exe"
+INSTALLER = "WattViz Setup " + VERSION + ".exe"          # local build artifact (spaces)
+# GitHub normalizes spaces to dots in release asset names. Use the normalized
+# name for the release body / checksum lookup so users can verify the file they
+# actually download.
+ASSET_NAME = INSTALLER.replace(" ", ".")
 API = "https://api.github.com"
 INSTALLER_SEARCH = [
     os.environ.get("INSTALLER_PATH", ""),
@@ -90,12 +94,12 @@ def _readme_checksums(filename):
 
 
 def build_release_body():
-    sha, size = _readme_checksums(INSTALLER)
+    sha, size = _readme_checksums(ASSET_NAME)
     if not sha or not size:
         print("WARN: README checksum row not found; release body omits hash/size.")
     body = RELEASE_BODY
     body = body.replace("{VERSION}", VERSION)
-    body = body.replace("{INSTALLER}", INSTALLER)
+    body = body.replace("{INSTALLER}", ASSET_NAME)
     body = body.replace("{SHA256}", sha or "(see README.md)")
     body = body.replace("{SIZE}", size or "(see README.md)")
     return body
@@ -273,7 +277,9 @@ def main():
         print("  Uploading %s (%.1f MB) - please wait..." % (INSTALLER, local_size / 1048576.0))
         with open(installer_path, "rb") as f:
             blob = f.read()
-        code, res = api_request("POST", upload_url + "?name=" + INSTALLER, token, blob,
+        # Asset name must be percent-encoded: spaces become %20, otherwise
+        # GitHub rejects the URL ("URL can't contain control characters").
+        code, res = api_request("POST", upload_url + "?name=" + urllib.parse.quote(INSTALLER), token, blob,
                                 {"Content-Type": "application/octet-stream"}, raw=True, timeout=900)
         if code in (200, 201):
             print("  OK   " + INSTALLER)
