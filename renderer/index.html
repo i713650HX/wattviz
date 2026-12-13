@@ -20,6 +20,7 @@
     </div>
     <div class="tb-right">
       <button id="btnTheme" class="tb-btn" title="切换深色/浅色主题">☾</button>
+      <button id="btnPause" class="tb-btn" title="暂停采样">⏸</button>
       <button id="btnReload" class="tb-btn" title="立即刷新">⟳</button>
       <button id="btnMin" class="tb-btn" title="最小化">−</button>
       <button id="btnMax" class="tb-btn" title="最大化">□</button>
@@ -31,9 +32,11 @@
   <nav class="view-tabs">
     <button class="view-tab active" data-view="monitor">实时监测</button>
     <button class="view-tab" data-view="stress">满载功耗测试 <span class="tab-badge">BETA</span></button>
+    <button class="view-tab" data-view="compare">历史对比</button>
   </nav>
 
   <main class="scroll" id="view-monitor">
+    <div id="alertBar" class="alert-bar hide"></div>
     <!-- Hero: whole-machine power -->
     <section class="hero">
       <div class="hero-main">
@@ -47,6 +50,7 @@
           <span class="badge" id="badgePlan">计划 --</span>
         </div>
         <div class="hero-note" id="wholeNote"></div>
+        <div class="hero-energy">会话能耗 <b id="sessionEnergy">--</b> Wh <span id="energyHint"></span></div>
       </div>
     </section>
 
@@ -79,7 +83,7 @@
       <div class="panel-head">
         <div class="panel-title">功耗曲线 <span class="panel-sub">最近 4 分钟</span></div>
         <div class="legend">
-          <span class="lg"><i class="lg-c whole"></i>整机 <em class="lg-est">估算中值</em></span>
+          <span class="lg"><i class="lg-c whole"></i>整机 <em class="lg-est">电池计实测（拔电）</em></span>
           <span class="lg"><i class="lg-c gpu"></i>GPU 实测</span>
           <span class="lg"><i class="lg-c cpu"></i>CPU 负载</span>
         </div>
@@ -110,9 +114,54 @@
       <div id="gpuWall" class="wall-box">等待 GPU 数据…</div>
     </section>
 
+    <!-- Raw hardware readings (all measured, no estimates) -->
+    <section class="panel">
+      <div class="panel-head">
+        <div class="panel-title">硬件实录 <span class="panel-sub">传感器原始读数</span></div>
+      </div>
+      <div id="hwBox" class="hw-box">正在读取硬件数据…</div>
+    </section>
+
+    <!-- Battery health -->
+    <section class="panel">
+      <div class="panel-head">
+        <div class="panel-title">电池健康 <span class="panel-sub">powercfg 电池报告实测</span></div>
+        <button id="btnBatteryRefresh" class="ghost-btn">重新读取</button>
+      </div>
+      <div id="batteryBox" class="battery-box">正在读取电池报告…</div>
+    </section>
+
+    <!-- Alert thresholds -->
+    <section class="panel">
+      <div class="panel-head"><div class="panel-title">告警阈值 <span class="panel-sub">超过时在顶部提示</span></div></div>
+      <div class="param-row">
+        <div class="param-item">
+          <label>GPU 温度 <span class="param-hint">°C</span></label>
+          <div class="seg" id="alertTempSeg">
+            <button data-v="0" class="on">关</button><button data-v="80">80</button><button data-v="85">85</button><button data-v="90">90</button>
+          </div>
+        </div>
+        <div class="param-item">
+          <label>整机功耗 <span class="param-hint">W</span></label>
+          <div class="seg" id="alertWholeSeg">
+            <button data-v="0" class="on">关</button><button data-v="150">150</button><button data-v="200">200</button><button data-v="250">250</button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- History export -->
+    <section class="panel">
+      <div class="panel-head">
+        <div class="panel-title">采样历史 <span class="panel-sub" id="histCount">0 条</span></div>
+        <button id="btnExportHistory" class="ghost-btn">导出 CSV</button>
+      </div>
+      <div class="hist-hint">导出最近 4 分钟的实时采样数据（GPU 功耗/温度、CPU 负载、电池、整机实测功耗），用 Excel 打开分析。</div>
+    </section>
+
     <!-- Footer -->
     <footer class="footer">
-      <div>数据来自本机硬件读数，不上传任何信息。整机功耗在插电时为估算值，拔电后读取电池计量的真实值。</div>
+      <div>数据只来自本机硬件实测，不上传任何信息。整机功耗仅在拔电时由电池计量真实读取；插电时本机无整机功率传感器，显示「无实测数据」。</div>
       <div class="footer-sub">散热与性能释放建议仅供参考，改电压/功率前请确认硬件支持。</div>
     </footer>
   </main>
@@ -196,6 +245,7 @@
         <div class="live-cell"><div class="live-label">GPU 功耗</div><div class="live-val"><span id="sGpuW">--</span><small>W</small></div></div>
         <div class="live-cell"><div class="live-label">GPU 利用率</div><div class="live-val"><span id="sGpuUtil">--</span><small>%</small></div></div>
         <div class="live-cell"><div class="live-label">GPU 温度</div><div class="live-val"><span id="sGpuTemp">--</span><small>°C</small></div></div>
+        <div class="live-cell"><div class="live-label">CPU 温度 <span id="sCpuTempSrc" class="mini-tier">--</span></div><div class="live-val"><span id="sCpuTemp">--</span><small>°C</small></div></div>
         <div class="live-cell"><div class="live-label">GPU 频率</div><div class="live-val"><span id="sGpuClock">--</span><small>MHz</small></div></div>
         <div class="live-cell"><div class="live-label">CPU 负载</div><div class="live-val"><span id="sCpuLoad">--</span><small>%</small></div></div>
         <div class="live-cell"><div class="live-label">整机 <span id="sWholeTier" class="mini-tier">--</span></div><div class="live-val"><span id="sWhole">--</span><small>W</small></div></div>
@@ -208,6 +258,10 @@
     <section class="panel report-panel hide" id="reportPanel">
       <div class="panel-head"><div class="panel-title">测试报告 <span class="panel-sub" id="reportReason">--</span></div></div>
       <div class="verdict" id="reportVerdict">--</div>
+      <div class="score-row">
+        <div class="score-num"><span id="rScore">--</span><small>/100</small></div>
+        <div class="score-meta"><div class="score-grade" id="rScoreGrade">--</div><div class="score-parts" id="rScoreParts"></div></div>
+      </div>
       <div class="report-grid">
         <div class="rep-cell"><div class="rep-label">GPU 稳态功耗</div><div class="rep-val"><span id="rGpuSteady">--</span> W</div><div class="rep-sub">峰值 <span id="rGpuPeak">--</span> W</div></div>
         <div class="rep-cell"><div class="rep-label">整机稳态功耗</div><div class="rep-val"><span id="rWholeSteady">--</span> W</div><div class="rep-sub" id="rWholeNote">峰值 -- W</div></div>
@@ -216,20 +270,54 @@
       </div>
       <div class="report-actions">
         <button id="btnExportReport" class="ghost-btn">导出报告 CSV</button>
+        <span class="report-energy">本次消耗 <b id="rEnergy">--</b> Wh</span>
         <span class="report-hint" id="reportHint"></span>
       </div>
     </section>
 
     <footer class="footer">
       <div>独显负载通过 CUDA 驱动接口执行，集显负载通过 WebGL 着色器执行，CPU 负载通过多线程执行。均为真实计算，不是空转。</div>
-      <div class="footer-sub">插电状态下整机功耗为「GPU 实测 + CPU 估算 + 平台基线」；拔电后读取电池计量的真实整机功耗。</div>
+      <div class="footer-sub">整机功耗只认电池计实测值（需拔电）。插电时 Windows 无整机功率传感器，因此不提供整机数字；充电功率是充入电池的功率，不等于整机消耗。</div>
     </footer>
+  </main>
+
+  <!-- Report archive / A-B comparison -->
+  <main class="scroll hide" id="view-compare">
+    <section class="stress-intro">
+      <div class="stress-intro-icon">⇄</div>
+      <div>
+        <div class="stress-intro-title">历史对比</div>
+        <div class="stress-intro-desc">每次满载测试结束后自动存档（本机最多保留 30 份）。选两份对比功耗、温度、频率与性能释放评分，找出设置变化带来的真实差异。</div>
+      </div>
+    </section>
+
+    <section class="panel">
+      <div class="panel-head">
+        <div class="panel-title">测试存档 <span class="panel-sub" id="reportCount">0 份</span></div>
+        <button id="btnRefreshReports" class="ghost-btn">刷新</button>
+      </div>
+      <div class="compare-select">
+        <label>基准 A <select id="selReportA"></select></label>
+        <label>对比 B <select id="selReportB"></select></label>
+      </div>
+      <div id="reportList" class="report-list">暂无存档，先去跑一次满载测试。</div>
+    </section>
+
+    <section class="panel">
+      <div class="panel-head">
+        <div class="panel-title">A / B 差异 <span class="panel-sub" id="compareSub">选择两份报告</span></div>
+        <button id="btnDelReport" class="ghost-btn">删除 B</button>
+      </div>
+      <div id="compareRows" class="compare-rows">选择两份报告后显示逐项对比。</div>
+    </section>
   </main>
 
   <!-- toast -->
   <div id="toast" class="toast"></div>
 
+  <script src="../analytics.js"></script>
   <script src="app.js"></script>
   <script src="stress-ui.js"></script>
+  <script src="compare-ui.js"></script>
 </body>
 </html>
