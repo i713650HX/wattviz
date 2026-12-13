@@ -50,13 +50,17 @@ function stressCanvas() {
   function line(key, color, width) {
     ctx.strokeStyle = color; ctx.lineWidth = width || 2;
     ctx.beginPath();
+    // BUGFIX: track the first *drawn* point, not index 0. When early samples
+    // have no value (e.g. whole power unavailable), using i===0 made the line
+    // start from canvas origin and drew a false diagonal.
+    let started = false;
     stressSamples.forEach((s, i) => {
       const v = s[key];
       if (v == null || !isFinite(v)) return;
       const x = xOf(i), y = yOf(v);
-      i === 0 ? ctx.moveTo(x, y) : ctx.lineTo(x, y);
+      if (!started) { ctx.moveTo(x, y); started = true; } else ctx.lineTo(x, y);
     });
-    ctx.stroke();
+    if (started) ctx.stroke();
   }
   line('whole', cPurple, 2);
   line('gpuW', cAccent, 2.2);
@@ -68,14 +72,17 @@ function renderStressSample(s) {
   $('sGpuW').textContent = fmt(s.gpuW, 1);
   $('sGpuUtil').textContent = fmt(s.gpuUtil, 0);
   $('sGpuTemp').textContent = fmt(s.gpuTemp, 0);
+  const cpuTempEl = $('sCpuTemp');
+  if (cpuTempEl) {
+    const hasCpuTemp = s.cpuTempSrc && Number(s.cpuTemp) >= 20 && Number(s.cpuTemp) <= 125;
+    cpuTempEl.textContent = hasCpuTemp ? fmt(s.cpuTemp, 0) : '--';
+    const srcEl = $('sCpuTempSrc');
+    if (srcEl) srcEl.textContent = hasCpuTemp ? '实测' : '无传感器';
+  }
   $('sGpuClock').textContent = fmt(s.gpuClock, 0);
   $('sCpuLoad').textContent = fmt(s.cpuLoad, 0);
-  if (s.wholeTier === 'estimated' && s.wholeLow != null && s.wholeHigh != null) {
-    $('sWhole').textContent = Math.round(s.wholeLow) + '–' + Math.round(s.wholeHigh);
-  } else {
-    $('sWhole').textContent = s.whole != null ? fmt(s.whole, 0) : '--';
-  }
-  $('sWholeTier').textContent = s.wholeTier === 'exact' ? '实测' : s.wholeTier === 'estimated' ? '估算区间' : '--';
+  $('sWhole').textContent = s.whole != null ? fmt(s.whole, 0) : '--';
+  $('sWholeTier').textContent = s.wholeTier === 'exact' ? '实测' : '无实测';
   $('stressClock').textContent = fmt(s.t, 0) + 's';
   const pct = stressDuration > 0 ? Math.min(100, (s.t / stressDuration) * 100) : 0;
   $('stressBar').style.width = pct.toFixed(1) + '%';
@@ -93,22 +100,38 @@ function renderReport(r) {
   $('rGpuSteady').textContent = fmt(r.power.gpuSteady, 1);
   $('rGpuPeak').textContent = fmt(r.power.gpuPeak, 1);
   const p = r.power;
-  if (p.wholeTier === 'estimated' && p.wholeLow != null && p.wholeHigh != null) {
-    $('rWholeSteady').textContent = Math.round(p.wholeLow) + '–' + Math.round(p.wholeHigh);
-    $('rWholeNote').textContent = '估算区间 · 插电无系统功率计，拔电可读取电池实测';
-  } else if (p.wholeSteady != null) {
+  if (p.wholeSteady != null) {
     $('rWholeSteady').textContent = fmt(p.wholeSteady, 0);
     $('rWholeNote').textContent = '峰值 ' + fmt(p.wholePeak, 0) + ' W · 电池计实测';
   } else {
     $('rWholeSteady').textContent = '--';
-    $('rWholeNote').textContent = '无整机读数';
+    $('rWholeNote').textContent = '插电无整机功率传感器；拔电测试可读取电池计真实功耗';
   }
   $('rTempPeak').textContent = fmt(r.thermal.peak, 0);
   $('rTempSteady').textContent = fmt(r.thermal.steady, 0);
   $('rClockDrop').textContent = fmt(r.clock.dropPct, 1);
   $('rClockPeak').textContent = fmt(r.clock.peak, 0);
   $('rClockSteady').textContent = fmt(r.clock.steady, 0);
-  $('reportHint').textContent = '基于 ' + r.samples + ' 次采样，稳态取后 60% 数据';
+  const sc = r.score || (A.scoreStress ? A.scoreStress(r) : null);
+  if (sc && sc.score != null) {
+    $('rScore').textContent = sc.score.toFixed(0);
+    $('rScore').parentNode.className = 'score-num ' + (sc.score >= 85 ? 'good' : sc.score >= 70 ? '' : sc.score >= 50 ? 'warn' : 'bad');
+    $('rScoreGrade').textContent = sc.grade + ' · 功率维持 / 频率稳定 / 温度余量 / 数据可信度';
+    $('rScoreParts').innerHTML = sc.parts.map((p) =>
+      '<span class="score-part">' + p.label + ' <b>' + p.score + '/' + p.max + '</b> · ' + p.detail + '</span>').join('');
+  } else {
+    $('rScore').textContent = '--';
+    $('rScoreGrade').textContent = '--';
+    $('rScoreParts').innerHTML = '';
+  }
+  const e = r.energy;
+  $('rEnergy').textContent = e && e.wh != null
+    ? (e.lowWh !== e.highWh ? e.lowWh.toFixed(2) + '–' + e.highWh.toFixed(2) : e.wh.toFixed(2))
+    : '--';
+  let hint = '基于 ' + r.samples + ' 次采样，稳态取后 60% 数据';
+  if (r.thermal && r.thermal.guard) hint += ' · 温度保护：' + r.thermal.guard;
+  if (r.dataQuality && r.dataQuality.note) hint += ' · ' + r.dataQuality.note;
+  $('reportHint').textContent = hint;
 }
 
 function setStressRunning(on) {
@@ -161,23 +184,32 @@ function exportReport() {
     ['gpu_power_peak', r.power.gpuPeak, 'W'],
     ['gpu_temp_peak', r.thermal.peak, 'C'],
     ['gpu_temp_steady', r.thermal.steady, 'C'],
+    ['cpu_temp_peak', r.thermal.cpuPeak == null ? '' : r.thermal.cpuPeak, 'C'],
+    ['cpu_temp_steady', r.thermal.cpuSteady == null ? '' : r.thermal.cpuSteady, 'C'],
+    ['cpu_temp_source', r.thermal.cpuSource || '', ''],
+    ['temp_guard', r.thermal.guard || '', ''],
     ['gpu_clock_peak', r.clock.peak, 'MHz'],
     ['gpu_clock_steady', r.clock.steady, 'MHz'],
     ['gpu_clock_drop', r.clock.dropPct, '%'],
-    ['whole_steady_mid', r.power.wholeSteady == null ? '' : r.power.wholeSteady, 'W'],
-    ['whole_est_low', r.power.wholeLow == null ? '' : r.power.wholeLow, 'W'],
-    ['whole_est_high', r.power.wholeHigh == null ? '' : r.power.wholeHigh, 'W'],
-    ['whole_peak', r.power.wholePeak == null ? '' : r.power.wholePeak, 'W'],
-    ['whole_source', r.power.wholeTier || '', ''],
+    ['whole_steady_measured', r.power.wholeSteady == null ? '' : r.power.wholeSteady, 'W'],
+    ['whole_peak_measured', r.power.wholePeak == null ? '' : r.power.wholePeak, 'W'],
+    ['whole_source_tier', r.power.wholeTier || '', ''],
+    ['score', r.score ? r.score.score : '', '/100'],
+    ['energy_wh_measured', r.energy ? r.energy.wh : '', 'Wh'],
+    ['temp_ceiling', r.tempCeiling || '', 'C'],
     ['verdict', r.verdict, '']
   ];
   // Raw samples
-  rows.push([], ['t_s', 'gpu_W', 'gpu_temp_C', 'gpu_util_pct', 'gpu_clock_MHz', 'cpu_load_pct', 'whole_W_mid', 'whole_est_low', 'whole_est_high', 'whole_tier']);
-  stressSamples.forEach((s) => rows.push([s.t, s.gpuW, s.gpuTemp, s.gpuUtil, s.gpuClock, s.cpuLoad, s.whole == null ? '' : s.whole, s.wholeLow == null ? '' : s.wholeLow, s.wholeHigh == null ? '' : s.wholeHigh, s.wholeTier]));
-  const csv = '\ufeff' + rows.map((row) => row.map((c) => {
+  rows.push([], ['t_s', 'gpu_W', 'gpu_temp_C', 'gpu_util_pct', 'gpu_clock_MHz', 'cpu_load_pct', 'cpu_temp_C', 'cpu_temp_source', 'whole_W_measured', 'whole_tier']);
+  stressSamples.forEach((s) => rows.push([s.t, s.gpuW, s.gpuTemp, s.gpuUtil, s.gpuClock, s.cpuLoad,
+    s.cpuTempSrc ? s.cpuTemp : '', s.cpuTempSrc || '', s.whole == null ? '' : s.whole, s.wholeTier]));
+  // Reuse csvRow from app.js when present (CSV formula-injection guard).
+  const serialize = typeof csvRow === 'function' ? csvRow : (row) => row.map((c) => {
     const v = String(c == null ? '' : c);
-    return /[",\n]/.test(v) ? '"' + v.replace(/"/g, '""') + '"' : v;
-  }).join(',')).join('\r\n');
+    const safe = /^[\s]*[=+\-@]/.test(v) ? "'" + v : v;
+    return /[",\n\r]/.test(safe) ? '"' + safe.replace(/"/g, '""') + '"' : safe;
+  }).join(',');
+  const csv = '\ufeff' + rows.map(serialize).join('\r\n');
   const blob = new Blob([csv], { type: 'text/csv;charset=utf-8' });
   const a = document.createElement('a');
   a.href = URL.createObjectURL(blob);
@@ -209,9 +241,11 @@ function initStress() {
     tab.addEventListener('click', () => {
       document.querySelectorAll('.view-tab').forEach((t) => t.classList.toggle('active', t === tab));
       const v = tab.dataset.view;
-      $('view-monitor').classList.toggle('hide', v !== 'monitor');
-      $('view-stress').classList.toggle('hide', v !== 'stress');
+      ['monitor', 'stress', 'compare'].forEach((name) => {
+        $('view-' + name).classList.toggle('hide', v !== name);
+      });
       if (v === 'stress') setTimeout(stressCanvas, 60);
+      if (v === 'compare' && typeof loadReports === 'function') loadReports();
     });
   });
   document.querySelectorAll('#durSeg button').forEach((b) => b.addEventListener('click', () => {
