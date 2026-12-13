@@ -55,11 +55,11 @@ Windows 在插电状态下不向应用提供系统级功率计，因此 WattViz 
 
 | 文件 | 大小（字节） | SHA256 |
 | --- | --- | --- |
-| `WattViz Setup 1.0.0.exe` | 84,315,271 | `27e8233e23e1f5ae505f5325c2a4972e72d31df9b4c7b4aee88f7face8db2b0e` |
+| `WattViz.Setup.1.0.0.exe` | 84,315,271 | `27e8233e23e1f5ae505f5325c2a4972e72d31df9b4c7b4aee88f7face8db2b0e` |
 
 校验方法（PowerShell）：
 ```powershell
-Get-FileHash "WattViz Setup 1.0.0.exe" -Algorithm SHA256
+Get-FileHash "WattViz.Setup.1.0.0.exe" -Algorithm SHA256
 ```
 
 ## 从源码构建
