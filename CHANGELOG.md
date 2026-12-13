@@ -2,58 +2,67 @@
 
 All notable changes to WattViz are documented in this file.
 
-## [1.3.0] - 2026-12-12
+Version scheme: everything before `1.0.0` was an **alpha** pre-release. `1.0.0` is the first stable release.
 
-### Changed
-- **Renamed from PowerScope to WattViz.** All branding, installer name, app ID, GitHub repository (`i713650HX/wattviz`) and download links updated.
+## [1.0.0] - 2026-12-13 — first stable release
 
-### Added
-- Dark / light theme toggle (☾ / ☀ in titlebar); charts follow the active theme. Theme choice persists across restarts (key `wattviz.prefs`).
-- Persisted stress-test settings: duration, temperature ceiling, and load selection are remembered.
-- Admin elevation guidance: when a GPU power-limit change needs administrator rights, the diagnostic action offers a one-click "restart as admin" flow instead of failing silently.
+This is the first stable build. It consolidates every alpha into one audited, self-tested release.
 
-### Fixed
-- Danger-button background stayed white in dark mode (now theme-aware).
-
-## [1.2.0] - 2026-12-12
-
-### Changed
-- Whole-system power on AC is now shown as a **conservative estimate range** with an orange "estimated" badge, instead of a misleading single precise-looking number (e.g. the old `172 W` = measured GPU + fixed CPU multiplier + baseline). Example: `145–204 W`.
-- CPU estimate formula moved to a single shared function (`collector.estimateWhole`) used by both the monitor and the stress test, so the two can't drift apart.
-- On battery, whole-system power remains an exact hardware reading with a green "measured" badge.
-- Stress-test live readouts, report, and CSV export now carry the estimate low/high bounds.
-
-### Reason
-A user questioned a displayed `172 W` reading. Only the GPU's 92 W was a hardware reading; the CPU's 76 W came from a fixed multiplier unrelated to the machine's real state. The number happened to be plausible, but presenting an estimate as an exact reading was misleading.
-
-## [1.1.1] - 2026-12-12
-
-### Fixed
-- Standalone WebGL GPU-load page (`GPU负载画面.html`): canvas and shader had hard-coded 1920x1080, so the fractal only filled the top-left with black borders when the window was resized. Now the canvas buffer follows `innerWidth/innerHeight × min(DPR, 2)` and the shader uses a `uRes` uniform; verified at multiple sizes and high DPI.
-
-### Changed
-- Removed the in-app visible WebGL window (two concurrent WebGL render processes crashed the GPU process with exit code 5 when the GPU was already saturated). The load view is delivered as a standalone single-window HTML page instead.
-
-## [1.1.0] - 2026-12-12
+### Data integrity (breaking change)
+- **No estimates, ever.** Whole-system power is shown ONLY when a real battery-gauge reading exists (on battery discharge). On AC there is no system wattmeter on Windows, so the app shows `--` / "no measured data" with an explanation — it never fabricates a single number or an "estimate range".
+- Removed all legacy `estimated` tiers from energy integration, stress reports, CSV export and the UI. Old archived reports with `estimated` rows are ignored for energy, never counted as real.
+- CSV headers now use explicit `*_measured` names; formula-injection guarded (leading `= + - @` cells are escaped so spreadsheet apps cannot execute them).
 
 ### Added
-- Full-load stress test with three selectable, simultaneously runnable loads:
-  - NVIDIA dGPU via CUDA Driver API + embedded PTX JIT kernel (no CUDA Toolkit needed).
-  - Integrated GPU via WebGL compute-style shader (both GPUs load together on hybrid systems).
-  - CPU via worker_threads integer math (one logical core reserved for the collector).
-- Configurable duration (10/30/60/120 s) and temperature ceiling (80/88/95 C) with automatic stop.
-- Live readouts, post-test report, and CSV export of per-second samples.
-- Compiled `cuda-worker.exe` (PyInstaller onefile, ~8.3 MB) shipped as an extraResource.
+- **CPU temperature reading** from real sensors when available (LibreHardwareMonitor / OpenHardwareMonitor / ACPI thermal zone / Win32_TemperatureProbe), with the source shown and a clear "no sensor" state otherwise. Never fabricated.
+- **Thermal safety now uses the highest trusted sensor** (GPU or CPU) during the stress test. Reports record which sensors guarded the run.
+- CPU temperature surfaced in the hardware panel, live stress readouts, diagnostics and CSV export.
 
-### Fixed
-- Child processes spawned from Electron failed when `ELECTRON_*` / `NODE_OPTIONS` were inherited; these are now stripped.
-- PyInstaller onefile left an orphan child process after testing; the worker is now killed by name and self-exits after `duration + 3` seconds as a fallback.
-- Collector sampling under full load overlapped and starved; switched to recursive `setTimeout` so the next sample waits for the previous to finish.
+### Fixed / hardened
+- iGPU load window had Chromium background throttling enabled, starving the WebGL shader to ~1 fps and failing to actually load the integrated GPU. Throttling disabled so both GPUs are now genuinely saturated.
+- CUDA worker output buffer was unbounded and leaked memory on long runs; now capped to a bounded tail.
+- `compareReports` no longer crashes the compare view on a corrupted/partial archived report.
+- GPU power-limit input bounds-checked (5–1000 W).
+- Alert banner no longer blinks off mid-cooldown while a warning is still active.
+- Hardware strings (model / manufacturer / driver) escaped before injection into the DOM.
+- Guaranteed cleanup of CUDA/CPU workers and the iGPU window on **every** exit path via `before-quit`.
+- Verified: 20 unit assertions, 15 CDP integration checks, 10 real three-way full-load smoke checks — all passing; no leftover processes after test runs.
 
-## [1.0.0] - 2026-12-12
+---
 
+## Alpha pre-releases (superseded by 1.0.0)
+
+These builds are kept for history only. They are not the stable release.
+
+## [0.4.0-alpha] - 2026-12-12 (was 1.3.0)
 ### Added
-- Initial release: real-time GPU/CPU/battery/power-plan monitoring, performance-release diagnostics, and live power chart.
-- Honest data tiers: exact readings from hardware, explicit estimates, and `--` with an explanation when no sensor exists.
-- `collect.ps1` (PowerShell WMI) plus nvidia-smi and powercfg as data sources.
-- macOS-inspired light theme, Electron 28 single-page UI with no external assets.
+- Dark / light theme toggle; charts follow the theme; choice persists.
+- Persisted stress settings (duration, temperature ceiling, load selection).
+- One-click "restart as admin" when a GPU power-limit change needs elevation.
+### Fixed
+- Danger-button background stayed white in dark mode.
+- Renamed from PowerScope to WattViz across branding, installer, app ID and repository.
+
+## [0.3.0-alpha] - 2026-12-12 (was 1.2.0)
+### Changed
+- Replaced the old single precise-looking whole-power number (e.g. a fabricated `172 W`) with a conservative estimate range, as an interim step before estimates were removed entirely in 1.0.0.
+
+## [0.2.1-alpha] - 2026-12-12 (was 1.1.1)
+### Fixed
+- Standalone WebGL GPU-load page had a hard-coded 1920x1080 buffer, leaving black borders when resized. Now follows the viewport with a `uRes` uniform.
+- Removed the in-app visible WebGL window (two render processes crashed the GPU process under full load).
+
+## [0.2.0-alpha] - 2026-12-12 (was 1.1.0)
+### Added
+- Full-load stress test with three simultaneous loads: NVIDIA dGPU (CUDA PTX kernel), integrated GPU (WebGL shader), CPU (worker_threads).
+- Configurable duration and temperature ceiling with auto-stop.
+- Live readouts, report and CSV export; compiled `cuda-worker.exe` shipped as an extraResource.
+### Fixed
+- Stripped `ELECTRON_*` / `NODE_OPTIONS` from spawned child processes.
+- Killed PyInstaller orphan children; recursive sampling to avoid overlap under load.
+
+## [0.1.0-alpha] - 2026-12-12 (was 1.0.0)
+### Added
+- Initial alpha: real-time GPU/CPU/battery/power-plan monitoring, release diagnostics, live power chart.
+- `collect.ps1` (PowerShell WMI) + nvidia-smi + powercfg as data sources.
+- macOS-inspired light theme, Electron 28 single-page UI.
