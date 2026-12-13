@@ -21,9 +21,9 @@ import urllib.parse
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO_NAME = "wattviz"
-VERSION = "1.3.0"
+VERSION = "1.0.0"
 TAG = "v" + VERSION
-INSTALLER = "WattViz-Setup-" + VERSION + ".exe"
+INSTALLER = "WattViz Setup " + VERSION + ".exe"
 API = "https://api.github.com"
 INSTALLER_SEARCH = [
     os.environ.get("INSTALLER_PATH", ""),
@@ -54,20 +54,22 @@ This app is not code-signed (individual developer, no commercial certificate). S
 WattViz reads what the hardware actually exposes and labels everything else honestly:
 
 - **Real-time monitoring**: GPU power/temp/clock/utilization via nvidia-smi, CPU load, battery charge/discharge, power plan, live power chart.
-- **Honest whole-system power**: exact from the battery fuel gauge on battery; on AC a conservative **estimate range** with a clear badge (Windows exposes no system wattmeter on AC). No fake precise numbers.
+- **Honest whole-system power — measured only, never estimated**: exact from the battery fuel gauge when running on battery; on AC there is no Windows system wattmeter, so the app shows `--` / "no measured data" with an explanation instead of inventing a number or an estimate range.
+- **CPU temperature from real sensors** when available (LibreHardwareMonitor / OpenHardwareMonitor / ACPI / Win32_TemperatureProbe), with the source shown and an honest "no sensor" state otherwise. Thermal auto-stop uses the highest trusted GPU/CPU reading.
 - **Real full-load stress test**: CUDA PTX kernel for the discrete GPU, WebGL shader for the integrated GPU (both GPUs load together on hybrid systems), worker threads for the CPU. Duration + temperature ceiling with auto-stop, live readouts, report and CSV export.
 - **Themes & persistence**: light/dark themes, saved stress-test settings.
 - **Admin elevation guidance**: one-click restart-as-admin when raising the GPU power limit.
 
-v1.3.0 adds dark mode, persisted settings and admin elevation guidance. v1.2.0 replaced the misleading single AC estimate with a conservative range.
+v1.0.0 is the first stable release: all earlier builds were alpha. It removes every estimate from the codebase, adds real CPU-temperature sensing, and hardens stability (see CHANGELOG.md).
 
 Full changelog: CHANGELOG.md. Usage guide: 使用说明.md.
 
 ## Features
 - GPU/CPU/battery/power-plan monitoring with NVIDIA driver only
-- Conservative AC estimate range; exact battery reading when unplugged
-- Triple-load stress test (dCUDA dGPU + WebGL iGPU + CPU workers) with auto-stop
-- Exportable per-second CSV including estimate bounds
+- Whole-system power: measured battery reading when unplugged; no number on AC (no sensor)
+- CPU temperature with source, when a real sensor exists
+- Triple-load stress test (CUDA dGPU + WebGL iGPU + CPU workers) with thermal auto-stop
+- Exportable per-second CSV with measured-only power columns
 - Dark/light themes, no external assets, no telemetry
 """
 
