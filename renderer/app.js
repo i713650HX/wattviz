@@ -2,9 +2,15 @@
 // WattViz renderer. All UI text is Chinese for the user; code text ASCII.
 
 const $ = (id) => document.getElementById(id);
+const A = window.WattAnalytics || {};
 let latest = null;
 let history = [];
 let chartDrawn = false;
+let samplingPaused = false;
+let stressActive = false;
+let alertTemp = 0;
+let alertWhole = 0;
+const alertCooldown = {};
 
 function fmt(v, digits = 1) {
   if (v == null || !isFinite(v)) return '--';
@@ -50,30 +56,30 @@ function render(d) {
   const diag = d.diag || {};
   const whole = diag.whole || {};
 
-  // status
-  $('statusDot').classList.add('live');
-  $('statusText').textContent = '实时采样中 · 每 1.5 秒';
+  // BUGFIX: an in-flight sample frame used to overwrite the "stress running"
+  // / "paused" status set by the controls. Respect those states here.
+  if (!stressActive && !samplingPaused) {
+    $('statusDot').classList.add('live');
+    $('statusText').textContent = '实时采样中 · 每 1.5 秒';
+  }
 
-  // whole machine power: exact number on battery, RANGE on AC (never false precision).
-  const tier = whole.tier || 'unknown';
+  // Whole-machine power: REAL readings only. Never show an estimate.
+  // On AC there is no whole-system sensor, so show no number and say why.
+  const tier = whole.tier || 'unavailable';
   const wholeEl = $('wholeValue');
   if (tier === 'exact' && whole.value != null) {
     wholeEl.textContent = fmt(whole.value, 1);
     wholeEl.classList.remove('range');
-  } else if (tier === 'estimated' && whole.low != null && whole.high != null) {
-    wholeEl.textContent = Math.round(whole.low) + '–' + Math.round(whole.high);
-    wholeEl.classList.add('range');
   } else {
     wholeEl.textContent = '--';
     wholeEl.classList.remove('range');
   }
   const tierBadge = $('wholeTierDot');
   tierBadge.className = 'tier-badge ' + tier;
-  tierBadge.textContent = tier === 'exact' ? '硬件实测' : tier === 'estimated' ? '估算区间' : '无数据';
+  tierBadge.textContent = tier === 'exact' ? '硬件实测' : '无实测数据';
   tierBadge.title = whole.source || '';
   $('wholeSource').textContent = whole.source || '--';
-  $('wholeNote').textContent = (whole.note || '') +
-    (tier === 'estimated' ? '　插电无系统功率计；拔掉电源即可读到电池计真实整机功耗。' : '');
+  $('wholeNote').textContent = whole.note || '';
 
   // badges
   const ac = s.ac_online === true;
@@ -113,6 +119,132 @@ function render(d) {
   renderDiag(diag.items || []);
   // gpu wall
   renderWall(g);
+  // raw measured hardware readings
+  renderHw(s, g);
+  // v1.4: energy integral, battery health, threshold alerts
+  updateEnergy();
+  renderBattery(d, s);
+  renderAlerts(s, whole, g);
+}
+
+// Raw hardware readings already gathered by the collector. Everything shown
+// here is a direct sensor/driver reading - no derived or estimated values.
+function renderHw(s, g) {
+  const box = $('hwBox');
+  if (!box) return;
+  // Hardware strings (model / manufacturer / driver) come from WMI and the
+  // GPU driver; escape them before injecting into innerHTML.
+  const cell = (label, val, sub) => `<div class="hw-cell"><div class="hw-cell-label">${esc(label)}</div>` +
+    `<div class="hw-cell-val">${esc(val)}${sub ? ' <small>' + esc(sub) + '</small>' : ''}</div></div>`;
+  const group = (title, cells) => `<div class="hw-group"><div class="hw-group-title">${esc(title)}</div>` +
+    `<div class="hw-grid">${cells.join('')}</div></div>`;
+
+  // CPU group: name/cores are static; frequency and load are live readings.
+  const cpuTempOk = s.cpu_temp_src && Number(s.cpu_temp_c) >= 20 && Number(s.cpu_temp_c) <= 125;
+  const cpuCells = [
+    cell('CPU 实时频率', s.cpu_cur_mhz > 0 ? fmt(s.cpu_cur_mhz, 0) : '--', 'MHz'),
+    cell('CPU 最大频率', s.cpu_max_mhz > 0 ? fmt(s.cpu_max_mhz, 0) : '--', 'MHz'),
+    cell('负载 / 线程', s.cpu_load > 0 ? fmt(s.cpu_load, 0) : '--', '% · ' + (s.cpu_threads || '--') + ' 线程'),
+    cell('物理核心', s.cpu_cores > 0 ? fmt(s.cpu_cores, 0) : '--', '核'),
+    cell('CPU 温度', cpuTempOk ? fmt(s.cpu_temp_c, 0) : '--', cpuTempOk ? '°C · ' + s.cpu_temp_src : '无传感器')
+  ];
+  let html = group('CPU · 实时读数', cpuCells);
+
+  // GPU group: all fields come from nvidia-smi -q / query-gpu.
+  if (g) {
+    const gpuCells = [
+      cell('显存占用', g.memUsedMb > 0 ? fmt(g.memUsedMb, 0) : '--', '/ ' + (g.memTotalMb || '--') + ' MB'),
+      cell('显存频率', g.clockMemMHz > 0 ? fmt(g.clockMemMHz, 0) : '--', 'MHz'),
+      cell('SM 频率', g.clockSmMHz > 0 ? fmt(g.clockSmMHz, 0) : '--', 'MHz'),
+      cell('显存负载', g.utilMem > 0 ? fmt(g.utilMem, 0) : '--', '%'),
+      cell('功耗上限', g.limitCurrentW > 0 ? fmt(g.limitCurrentW, 0) : '--', 'W (当前)'),
+      cell('默认 / 硬件最大', (g.limitDefaultW || g.limitMaxW)
+        ? fmt(g.limitDefaultW, 0) + ' / ' + fmt(g.limitMaxW, 0) : '--', 'W'),
+      cell('风扇转速', g.fanPct > 0 ? fmt(g.fanPct, 0) : '--', '%'),
+      cell('驱动版本', g.driver || '--', '')
+    ];
+    html += group('GPU · ' + (g.name || 'nvidia-smi'), gpuCells);
+  } else {
+    html += '<div class="hw-none">未检测到 NVIDIA GPU，无 GPU 传感器读数。</div>';
+  }
+
+  // System group: machine identity and memory from WMI.
+  const sysCells = [
+    cell('机型', s.model || '--', ''),
+    cell('制造商', s.manufacturer || '--', ''),
+    cell('内存', s.ram_gb > 0 ? fmt(s.ram_gb, 1) : '--', 'GB'),
+    cell('电源计划', s.scheme_name || '--', '')
+  ];
+  html += group('系统 · 硬件信息', sysCells);
+  box.innerHTML = html;
+}
+
+function updateEnergy() {
+  const el = $('sessionEnergy');
+  if (!el || !A.integrateEnergy) return;
+  const e = A.integrateEnergy(history, 'ms');
+  if (!e.intervals) { el.textContent = '--'; $('energyHint').textContent = ''; return; }
+  // Only real (battery-gauge) samples are integrated; no estimates exist.
+  el.textContent = e.wh.toFixed(2);
+  $('energyHint').textContent = '（仅电池计实测积分，拔电时累计）';
+}
+
+function renderBattery(d, s) {
+  const box = $('batteryBox');
+  if (!box) return;
+  if (!s.batt_present) {
+    box.innerHTML = '<div class="batt-note">本机未检测到电池（台式机），无电池健康数据。</div>';
+    return;
+  }
+  const h = d.battery;
+  const authoritative = h && h.available && h.healthPct != null;
+  const pct = authoritative ? h.healthPct : Number(s.health_pct_est) || 0;
+  const designed = authoritative ? h.designedMwh : Number(s.designed_mwh) || 0;
+  const full = authoritative ? h.fullMwh : Number(s.full_mwh_est) || 0;
+  const cycles = authoritative ? h.cycleCount : null;
+  const cls = pct >= 80 ? 'good' : pct >= 60 ? 'warn' : 'bad';
+  const source = authoritative ? 'powercfg 电池报告' : '实时电量推算';
+  const rt = Number(d.runtimeMin);
+  const runtime = Number.isFinite(rt) && rt > 0
+    ? '<span class="runtime-pill">按当前放电功率，剩余约 ' + Math.floor(rt / 60) + ' 小时 ' + Math.round(rt % 60) + ' 分钟</span>'
+    : '<span>未放电（插电或电量读数不可用）</span>';
+  box.innerHTML = `
+    <div class="batt-head">
+      <span class="batt-pct ${cls}">${pct > 0 ? pct.toFixed(1) + '%' : '--'}</span>
+      <span class="batt-track"><span class="batt-fill ${cls}" style="width:${Math.max(0, Math.min(100, pct))}%"></span></span>
+    </div>
+    <div class="batt-grid">
+      <div class="batt-cell"><div class="batt-cell-label">设计容量</div><div class="batt-cell-val">${designed ? (designed / 1000).toFixed(1) + ' Wh' : '--'}</div></div>
+      <div class="batt-cell"><div class="batt-cell-label">满充容量</div><div class="batt-cell-val">${full ? (full / 1000).toFixed(1) + ' Wh' : '--'}</div></div>
+      <div class="batt-cell"><div class="batt-cell-label">循环次数</div><div class="batt-cell-val">${cycles != null ? cycles : '--'}</div></div>
+      <div class="batt-cell"><div class="batt-cell-label">数据来源</div><div class="batt-cell-val" style="font-size:12px">${source}</div></div>
+    </div>
+    <div class="batt-note">${runtime}。健康度 = 满充容量 / 设计容量；低于 80% 通常建议关注电池损耗。</div>`;
+}
+
+function renderAlerts(s, whole, g) {
+  const bar = $('alertBar');
+  if (!bar || !A.checkThresholds) return;
+  const alerts = A.checkThresholds({
+    gpuTemp: g ? g.tempC : null,
+    whole: whole && whole.tier === 'exact' ? whole.value : null
+  }, { temp: alertTemp, whole: alertWhole });
+  const now = Date.now();
+  const fresh = alerts.filter((a) => {
+    const last = alertCooldown[a.kind] || 0;
+    if (now - last < 20000) return false;
+    alertCooldown[a.kind] = now;
+    return true;
+  });
+  window.__wattAlerts = alerts;
+  // Inside the cooldown window, leave any visible banner alone and let its
+  // own 12s timer hide it. Actively hiding here made a still-valid alert
+  // blink off for the remainder of the cooldown.
+  if (!fresh.length) return;
+  bar.textContent = '⚠ ' + fresh.map((a) => a.text).join(' · ');
+  bar.classList.remove('hide');
+  clearTimeout(renderAlerts._t);
+  renderAlerts._t = setTimeout(() => bar.classList.add('hide'), 12000);
 }
 
 function renderDiag(items) {
@@ -246,7 +378,9 @@ function renderChart() {
     let started = false;
     history.forEach((h, i) => {
       let v = h[s.key];
-      if (v == null || !isFinite(v)) return;
+      // BUGFIX: a missing sensor sample must break the line. Drawing across a
+      // null gap produced a false diagonal that looked like a power spike.
+      if (v == null || !isFinite(v)) { started = false; return; }
       if (s.scale) v = v * s.scale;
       const x = xAt(i), y = yAt(v);
       if (!started) { ctx.moveTo(x, y); started = true; } else ctx.lineTo(x, y);
@@ -255,16 +389,78 @@ function renderChart() {
     ctx.strokeStyle = s.color; ctx.lineWidth = 2;
     ctx.lineJoin = 'round'; ctx.stroke();
     if (s.fill) {
-      const pts = history.map((h, i) => {
-        let v = h[s.key]; if (v == null || !isFinite(v)) v = 0;
-        return [xAt(i), yAt(s.scale ? v * s.scale : v)];
+      // Fill each continuous valid run separately; never drop to zero for a
+      // missing sample (that used to draw a fake cliff under the curve).
+      let seg = [];
+      const flush = () => {
+        if (seg.length >= 2) {
+          ctx.beginPath(); ctx.moveTo(seg[0][0], padT + ih);
+          seg.forEach((p) => ctx.lineTo(p[0], p[1]));
+          ctx.lineTo(seg[seg.length - 1][0], padT + ih); ctx.closePath();
+          ctx.fillStyle = s.fill; ctx.fill();
+        }
+        seg = [];
+      };
+      history.forEach((h, i) => {
+        const v = h[s.key];
+        if (v == null || !isFinite(v)) { flush(); return; }
+        seg.push([xAt(i), yAt(s.scale ? v * s.scale : v)]);
       });
-      ctx.beginPath(); ctx.moveTo(pts[0][0], padT + ih);
-      pts.forEach((p) => ctx.lineTo(p[0], p[1]));
-      ctx.lineTo(pts[pts.length - 1][0], padT + ih); ctx.closePath();
-      ctx.fillStyle = s.fill; ctx.fill();
+      flush();
     }
   }
+}
+
+// ---------- history CSV export ----------
+// CSV formula injection guard: spreadsheet apps execute cells beginning with
+// = + - @ (and leading whitespace). Prefix a single quote so such strings are
+// treated as text. Numeric cells are passed through unchanged.
+function csvCell(v) {
+  if (v == null) return '';
+  const s = String(v);
+  return /^[\s]*[=+\-@]/.test(s) ? "'" + s : s;
+}
+function csvRow(row) {
+  return row.map((c) => {
+    const v = csvCell(c);
+    return /[",\n\r]/.test(v) ? '"' + v.replace(/"/g, '""') + '"' : v;
+  }).join(',');
+}
+
+function updateHistCount() {
+  const el = $('histCount');
+  if (el) el.textContent = history.length + ' 条';
+}
+
+function exportHistoryCsv() {
+  if (!history.length) { toast('暂无采样数据'); return; }
+  const rows = [['time', 'gpu_W', 'gpu_temp_C', 'gpu_util_pct', 'gpu_clock_MHz',
+    'cpu_load_pct', 'cpu_temp_C', 'cpu_temp_source', 'batt_pct', 'whole_W_measured', 'whole_tier', 'runtime_min']];
+  history.forEach((h) => {
+    const iso = new Date(h.t).toISOString();
+    rows.push([
+      iso,
+      h.gpuW == null ? '' : h.gpuW,
+      h.gpuTemp == null ? '' : h.gpuTemp,
+      h.gpuUtil == null ? '' : h.gpuUtil,
+      h.gpuClock == null ? '' : h.gpuClock,
+      h.cpuLoad == null ? '' : h.cpuLoad,
+      h.cpuTempSrc ? (h.cpuTemp == null ? '' : h.cpuTemp) : '',
+      h.cpuTempSrc || '',
+      h.battPct == null ? '' : h.battPct,
+      h.whole == null ? '' : h.whole,
+      h.wholeTier || '',
+      h.runtimeMin == null ? '' : h.runtimeMin
+    ]);
+  });
+  const csv = '\ufeff' + rows.map(csvRow).join('\r\n');
+  const blob = new Blob([csv], { type: 'text/csv;charset=utf-8' });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = 'WattViz-history-' + Date.now() + '.csv';
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+  toast('采样历史已导出（' + history.length + ' 条）');
 }
 
 // ---------- wiring ----------
@@ -276,9 +472,39 @@ async function refreshNow() {
   } catch (e) { toast('刷新失败'); }
 }
 
+function setAlertSeg(id, value) {
+  document.querySelectorAll('#' + id + ' button').forEach((b) => {
+    b.classList.toggle('on', Number(b.dataset.v) === Number(value));
+  });
+}
+
 function init() {
-  // Restore persisted theme before first paint.
-  applyTheme(loadPrefs().theme || 'light');
+  // Restore persisted theme and alert thresholds before first paint.
+  const prefs0 = loadPrefs();
+  applyTheme(prefs0.theme || 'light');
+  alertTemp = Number(prefs0.alertTemp) || 0;
+  alertWhole = Number(prefs0.alertWhole) || 0;
+  setAlertSeg('alertTempSeg', alertTemp);
+  setAlertSeg('alertWholeSeg', alertWhole);
+  document.querySelectorAll('#alertTempSeg button').forEach((b) => b.addEventListener('click', () => {
+    alertTemp = Number(b.dataset.v) || 0;
+    setAlertSeg('alertTempSeg', alertTemp);
+    savePref({ alertTemp });
+    if (latest) render(latest);
+  }));
+  document.querySelectorAll('#alertWholeSeg button').forEach((b) => b.addEventListener('click', () => {
+    alertWhole = Number(b.dataset.v) || 0;
+    setAlertSeg('alertWholeSeg', alertWhole);
+    savePref({ alertWhole });
+    if (latest) render(latest);
+  }));
+  $('btnBatteryRefresh').addEventListener('click', async (e) => {
+    e.target.disabled = true;
+    const h = await PS.batteryHealth();
+    toast(h && h.available ? '电池报告已更新' : '无法读取电池报告');
+    e.target.disabled = false;
+    if (latest) render(latest);
+  });
   $('btnTheme').addEventListener('click', () => {
     const next = document.documentElement.getAttribute('data-theme') === 'dark' ? 'light' : 'dark';
     applyTheme(next);
@@ -291,17 +517,55 @@ function init() {
   $('btnClose').addEventListener('click', () => PS.winClose());
   $('btnReload').addEventListener('click', refreshNow);
   $('btnDiag').addEventListener('click', refreshNow);
+  // A stress run pauses/resumes sampling on its own; keep the pause button in
+  // sync so it never shows a stale state after a test.
+  PS.onStressState((state) => {
+    if (!state || typeof state.running !== 'boolean') return;
+    stressActive = state.running === true;
+    samplingPaused = false; // stress run owns sampling from here
+    $('statusText').textContent = state.running ? '满载测试中' : '实时采样中 · 每 1.5 秒';
+    $('statusDot').classList.toggle('live', !state.running);
+    $('btnPause').textContent = '⏸';
+    $('btnPause').title = state.running ? '满载测试中，暂停不可用' : '暂停采样';
+  });
+  $('btnPause').addEventListener('click', () => {
+    if ($('btnPause').title.indexOf('满载测试') === 0) return; // disabled during stress
+    samplingPaused = !samplingPaused;
+    if (samplingPaused) {
+      PS.pauseSampling();
+      $('statusText').textContent = '已暂停采样';
+      $('statusDot').classList.remove('live');
+      $('btnPause').textContent = '▶';
+      $('btnPause').title = '恢复采样';
+    } else {
+      PS.resumeSampling();
+      $('statusText').textContent = '实时采样中 · 每 1.5 秒';
+      $('statusDot').classList.add('live');
+      $('btnPause').textContent = '⏸';
+      $('btnPause').title = '暂停采样';
+    }
+  });
 
   PS.onSample((d) => {
     render(d);
+    const whole = d.diag && d.diag.whole ? d.diag.whole : {};
     history.push({ t: d.t, gpuW: d.gpu ? d.gpu.powerDrawW : 0, gpuTemp: d.gpu ? d.gpu.tempC : 0,
-      cpuLoad: d.sys ? d.sys.cpu_load : 0, battPct: d.sys ? d.sys.batt_pct : 0,
-      whole: d.diag && d.diag.whole ? d.diag.whole.value : null });
+      gpuUtil: d.gpu ? d.gpu.utilGpu : 0, gpuClock: d.gpu ? d.gpu.clockSmMHz : 0,
+      cpuLoad: d.sys ? d.sys.cpu_load : 0,
+      cpuTemp: d.sys ? d.sys.cpu_temp_c : 0, cpuTempSrc: d.sys ? d.sys.cpu_temp_src : '',
+      battPct: d.sys ? d.sys.batt_pct : 0,
+      runtimeMin: d.runtimeMin != null ? d.runtimeMin : null,
+      whole: whole.value != null ? whole.value : null,
+      wholeLow: whole.low != null ? whole.low : null,
+      wholeHigh: whole.high != null ? whole.high : null,
+      wholeTier: whole.tier || 'unknown' });
     if (history.length > 180) history.shift();
+    updateHistCount();
     renderChart();
   });
 
-  PS.getHistory().then((h) => { history = h || []; renderChart(); });
+  $('btnExportHistory').addEventListener('click', exportHistoryCsv);
+  PS.getHistory().then((h) => { history = h || []; updateHistCount(); renderChart(); });
   PS.start();
 
   let rz;
