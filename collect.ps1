@@ -19,6 +19,59 @@ $cpuMaxMHz = Get-Num $cpu.MaxClockSpeed
 $cpuCurMHz = Get-Num $cpu.CurrentClockSpeed
 $cpuLoad = Get-Num $cpu.LoadPercentage
 
+# --- CPU temperature -----------------------------------------------------
+# Windows consumer platforms rarely expose CPU package temperature through
+# standard WMI. Try, in order: LibreHardwareMonitor, OpenHardwareMonitor,
+# ACPI thermal zone, Win32_TemperatureProbe. Report the source so the UI can
+# tell a real sensor reading from "unavailable". Never fabricate a value.
+$cpuTempC = 0.0
+$cpuTempSource = ''
+# 1) LibreHardwareMonitor / OpenHardwareMonitor (needs the tool running).
+foreach ($ns in @('root\LibreHardwareMonitor', 'root\OpenHardwareMonitor')) {
+    if ($cpuTempC -gt 0) { break }
+    $sensors = Get-CimInstance -Namespace $ns -ClassName Sensor -ErrorAction SilentlyContinue
+    if ($sensors) {
+        $best = $sensors | Where-Object {
+            $_.SensorType -eq 'Temperature' -and $_.Name -match 'CPU Package|CPU Core Max|Package T0|Tctl|Tdie' -and (Get-Num $_.Value) -gt 0
+        } | Select-Object -First 1
+        if (-not $best) {
+            $best = $sensors | Where-Object {
+                $_.SensorType -eq 'Temperature' -and $_.Name -match 'CPU' -and (Get-Num $_.Value) -gt 0
+            } | Sort-Object { Get-Num $_.Value } -Descending | Select-Object -First 1
+        }
+        if ($best) {
+            $cpuTempC = [math]::Round((Get-Num $best.Value), 1)
+            $cpuTempSource = if ($ns -match 'Libre') { 'LibreHardwareMonitor' } else { 'OpenHardwareMonitor' }
+        }
+    }
+}
+# 2) ACPI thermal zone (gives degrees Kelvin x10). Often absent on laptops.
+if ($cpuTempC -le 0) {
+    $tz = Get-CimInstance -Namespace root\wmi -ClassName MSAcpi_ThermalZoneTemperature -ErrorAction SilentlyContinue |
+          Sort-Object CurrentTemperature -Descending | Select-Object -First 1
+    if ($tz) {
+        $tk = Get-Num $tz.CurrentTemperature
+        if ($tk -gt 2000) {
+            $cpuTempC = [math]::Round(($tk / 10.0) - 273.15, 1)
+            $cpuTempSource = 'ACPI thermal zone'
+        }
+    }
+}
+# 3) Win32_TemperatureProbe (CurrentReading is an enum index, usually empty).
+if ($cpuTempC -le 0) {
+    $probe = Get-CimInstance Win32_TemperatureProbe -ErrorAction SilentlyContinue |
+             Where-Object { (Get-Num $_.CurrentReading) -gt 0 } | Select-Object -First 1
+    if ($probe) {
+        # CurrentReading is 0..100 scaled to the probe range; treat as Celsius
+        # only when plausible. Most consumer machines leave this empty.
+        $pr = Get-Num $probe.CurrentReading
+        if ($pr -ge 20 -and $pr -le 110) {
+            $cpuTempC = $pr
+            $cpuTempSource = 'Win32_TemperatureProbe'
+        }
+    }
+}
+
 # --- Battery / AC --------------------------------------------------------
 $bwmi = Get-CimInstance -Namespace root\wmi -ClassName BatteryStatus | Select-Object -First 1
 $batt = Get-CimInstance Win32_Battery | Select-Object -First 1
@@ -52,6 +105,22 @@ if ($static) {
 }
 $battPresent = [bool]$batt
 
+# Quick health/runtime estimate from live fuel-gauge readings.
+# This is a rough fallback; the authoritative full-charge capacity comes from
+# powercfg /batteryreport (collector.js batteryHealth, cached separately).
+$fullChargeMwhEst = 0.0
+$healthPctEst = 0.0
+$runtimeMin = 0.0
+if ($pct -gt 0 -and $remainingMwh -gt 0) {
+    $fullChargeMwhEst = [math]::Round($remainingMwh * 100.0 / $pct)
+}
+if ($designedMwh -gt 0 -and $fullChargeMwhEst -gt 0) {
+    $healthPctEst = [math]::Round(100.0 * $fullChargeMwhEst / $designedMwh, 1)
+}
+if ($dischargeRateMw -gt 0 -and $remainingMwh -gt 0) {
+    $runtimeMin = [math]::Round(60.0 * $remainingMwh / $dischargeRateMw, 1)
+}
+
 # --- Power scheme --------------------------------------------------------
 $scheme = powercfg /getactivescheme 2>$null
 $schemeGuid = ''
@@ -77,6 +146,8 @@ $out = [ordered]@{
     cpu_max_mhz   = $cpuMaxMHz
     cpu_cur_mhz   = $cpuCurMHz
     cpu_load      = $cpuLoad
+    cpu_temp_c    = $cpuTempC
+    cpu_temp_src  = $cpuTempSource
     ac_online     = $acOnline
     charging      = $charging
     discharging   = $discharging
@@ -87,6 +158,9 @@ $out = [ordered]@{
     batt_voltage_mv   = $battVoltageMv
     remaining_mwh     = $remainingMwh
     designed_mwh      = $designedMwh
+    full_mwh_est      = $fullChargeMwhEst
+    health_pct_est    = $healthPctEst
+    runtime_min       = $runtimeMin
     scheme_guid   = $schemeGuid
     scheme_name   = $schemeName
     manufacturer  = $manufacturer.Trim()
