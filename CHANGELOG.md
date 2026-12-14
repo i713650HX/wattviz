@@ -4,6 +4,58 @@ All notable changes to WattViz are documented in this file.
 
 Version scheme: everything before `1.0.0` was an **alpha** pre-release. `1.0.0` is the first stable release.
 
+## [1.1.0] - 2026-12-14 — competitor-gap features (published)
+
+> Released to GitHub Releases as v1.1.0. Adds the features selected from the competitor research. All estimates stay explicitly labelled.
+
+### Added
+- **Firmware CPU package power** — when LibreHardwareMonitor/OpenHardwareMonitor runs, their WMI bridge exposes the RAPL/MSR CPU package watt reading; it replaces the modelled CPU term in the estimate (`breakdown.cpuMeasured`, `cpuSource`). No sensor → keeps the model, never fabricates.
+- **Wake-source diagnostics** — `powercfg /lastwake` + `/devicequery wake_armed` via a real-counters panel; shows what woke the machine and which devices may wake it.
+- **Per-process power share** — two process CPU-time snapshots distributed against whole-system watts, explicitly labelled as a share estimate (not independent measurement).
+- **Cost & runtime** — session Wh × tariff → cost; remaining Wh ÷ discharge rate → runtime, both labelled as derived/estimated.
+- **Source transparency** — per-field source badge (measured/firmware/estimate) plus one-click copy diagnostics.
+- **External power-meter calibration** — import a wall-plug meter CSV (`timestamp, watts`), pair against estimated-tier samples within 5 s, report mean/absolute/RMS deviation. Exact battery rows excluded (different measurement basis).
+- **Local read-only API** — opt-in loopback-only JSON endpoints (`/api/snapshot`, `/api/history`, `/api/health`), no upload, no files, no UI.
+- **Stress-test loads** — FPU (floating point), memory (bounded 64 MB/worker pointer chasing) and cache (L1/L2 hot array) loads added alongside the existing dGPU/iGPU/CPU loads.
+
+### Fixed
+- CPU-side loads now **share one core budget** instead of each spawning `n-2` workers. Four checked groups on a 20-thread machine used to spawn ~72 workers, starving the collector and stalling sampling; the spare cores are now divided across enabled groups.
+
+## [1.1.0] - 2026-12-14 — background recording, history & estimated whole-system fallback
+
+> 本次在其上追加「实测优先、测不到自动估算」的数据等级改动（已随 v1.1.0 发布）。
+
+### 1.1.0 追加修订：整机功耗实测优先，测不到自动估算（明确标注）
+
+Requirement change: keep exact measurement as the priority, but when no whole-system sensor is available (any AC / desktop state), automatically fall back to a transparent estimate instead of showing nothing.
+
+### Changed
+- Three data-confidence tiers now flow end-to-end: `exact` (battery-gauge reading), `estimated` (component sum), `unavailable` (no basis at all).
+- `wholePower()` reads the battery gauge first; on AC it builds an estimate from **GPU measured draw (nvidia-smi) + CPU package model (cores/load/frequency) + platform baseline**, returned with a `low..high` range and a `breakdown`. The model uses a sustained CPU package ceiling (not cores x per-core watts) so figures stay realistic (e.g. a 14-core laptop at full load ≈ GPU + 55 W CPU + 18 W platform).
+- Every consumer labels estimates explicitly and never presents them as measured: main hero badge (orange `估算值` + range), stress live/report/CSV, long-term history, tray title (`~W`), mini window (`~` + `估算` badge), and diagnostics.
+- Energy integration and history now accept both `exact` and `estimated`, but track them in separate fields (`whExact` / `whEstimated`, `wholeWhEstimated`) so the measured vs modelled share is always stated.
+- Performance-release score confidence ranks exact > estimated > unavailable.
+
+### Data integrity (unchanged)
+- Charging power is still never used as consumption; the estimate never reads the charge rate.
+- `unavailable` rows contribute zero energy. `1.0.0` archives with no `estimated` rows remain valid.
+
+## [1.1.0] - 2026-12-14 — background recording & long-term measured history
+
+Feature pass informed by surveying competing power monitors (PCWattVault, HWiNFO, LibreHardwareMonitor, BatteryBar). Only features that fit the measured-only rule were adopted; estimation/model/billing features were deliberately rejected.
+
+### Added
+- **System tray with live watt title.** Closing the window now hides to tray and recording continues in the background, so the history has no holes. Tray title shows the real whole-system watt on battery, or the real GPU draw labelled `GPU` on AC (never an estimated number). Right-click menu: show, mini window, pause/resume, quit (stop recording).
+- **Always-on-top mini window** (titlebar `▣` button or tray) showing the current measured wattage with an explicit source label — `整机 · 电池计实测` on battery, `GPU 实测（插电无整机读数）` on AC.
+- **Long-term history** persisted to `history.json` outside app.asar: hourly/daily/monthly energy rollups, viewable in the new `能耗历史` tab. Whole-system Wh is counted only from exact battery-gauge readings; on AC only real GPU energy accumulates, clearly labelled.
+- **Garbage-sensor guard**: physically impossible readings (GPU >1500 W, temps >125 C, load >100%) are discarded before chart/CSV/storage.
+- **Power-change attribution**: when the power moves >1 W, the UI names which measured component moved most (whole-system from the battery gauge, or GPU from nvidia-smi). On AC it states it is GPU-only — no invented attribution.
+
+### Data integrity
+- Sleep / app-closed gaps are never bridged with fake flat energy; only intervals <=30 s (real sampling cadence) are integrated.
+
+---
+
 ## [1.0.0] - 2026-12-13 — first stable release
 
 This is the first stable build. It consolidates every alpha into one audited, self-tested release.
