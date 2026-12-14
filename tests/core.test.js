@@ -13,25 +13,24 @@ function test(name, fn) {
 
 console.log('\n=== estimateWhole ===');
 
-test('AC + GPU: NO estimate - unavailable, no fabricated number', () => {
+test('AC + GPU: auto-falls back to labelled ESTIMATE with a range', () => {
   const r = estimateWhole(
-    { ac_online: true, batt_present: true, cpu_load: 100, discharge_rate_mw: 0 },
+    { ac_online: true, batt_present: true, cpu_load: 100, cpu_cores: 8, cpu_threads: 16, discharge_rate_mw: 0 },
     { powerDrawW: 92.1 }
   );
-  assert.strictEqual(r.tier, 'unavailable');
-  assert.strictEqual(r.value, null);
-  assert.strictEqual(r.low, null);
-  assert.strictEqual(r.high, null);
-  assert(/插电/.test(r.note), 'explains why no reading on AC');
+  assert.strictEqual(r.tier, 'estimated');
+  assert(r.value > 0, 'has a number');
+  assert(r.low < r.value && r.high > r.value, 'range brackets the value');
+  assert(/估算/.test(r.note) && /非实测/.test(r.note), 'explicitly labelled as estimate');
+  assert(r.breakdown && r.breakdown.gpuW === 92.1, 'breakdown exposes measured GPU part');
 });
 
-test('AC never produces a number regardless of GPU load', () => {
-  const idle = estimateWhole({ ac_online: true, cpu_load: 5 }, { powerDrawW: 8 });
-  const full = estimateWhole({ ac_online: true, cpu_load: 100 }, { powerDrawW: 300 });
-  assert.strictEqual(idle.value, null);
-  assert.strictEqual(full.value, null);
-  assert.strictEqual(idle.tier, 'unavailable');
-  assert.strictEqual(full.tier, 'unavailable');
+test('AC estimate scales with GPU load (idle < full)', () => {
+  const idle = estimateWhole({ ac_online: true, cpu_load: 5, cpu_cores: 8 }, { powerDrawW: 8 });
+  const full = estimateWhole({ ac_online: true, cpu_load: 100, cpu_cores: 8 }, { powerDrawW: 300 });
+  assert(idle.value < full.value, 'idle estimate < full estimate');
+  assert.strictEqual(idle.tier, 'estimated');
+  assert.strictEqual(full.tier, 'estimated');
 });
 
 test('battery discharge: exact reading, low=high=value', () => {
@@ -45,19 +44,26 @@ test('battery discharge: exact reading, low=high=value', () => {
   assert.strictEqual(r.high, r.value);
 });
 
-test('AC with no GPU: unavailable, no fabricated number', () => {
-  const r = estimateWhole({ ac_online: true, cpu_load: 20 }, null);
-  assert.strictEqual(r.tier, 'unavailable');
-  assert.strictEqual(r.value, null);
-  assert.strictEqual(r.low, null);
+test('AC with no GPU but CPU load: estimate from CPU + platform', () => {
+  const r = estimateWhole({ ac_online: true, cpu_load: 20, cpu_cores: 4 }, null);
+  assert.strictEqual(r.tier, 'estimated');
+  assert(r.value > 0);
+  assert.strictEqual(r.breakdown.gpuW, 0);
 });
 
-test('charging is NOT reported as whole-system consumption', () => {
-  // Charge rate is power INTO the battery, not total system draw.
+test('charging power is NOT used as the estimate value', () => {
+  // Charge rate is power INTO the battery; the estimate must come from the
+  // component model, never from the 34 W charge rate.
   const r = estimateWhole(
-    { ac_online: true, batt_present: true, charge_rate_mw: 34000, discharge_rate_mw: 0 },
+    { ac_online: true, batt_present: true, cpu_load: 30, cpu_cores: 4, charge_rate_mw: 34000, discharge_rate_mw: 0 },
     { powerDrawW: 30 }
   );
+  assert.strictEqual(r.tier, 'estimated');
+  assert(Math.abs(r.value - 34) > 1, 'estimate is not the 34 W charge rate');
+});
+
+test('no sensor and no signal at all: unavailable, no invented number', () => {
+  const r = estimateWhole({ ac_online: false, batt_present: false, cpu_load: 0, discharge_rate_mw: 0 }, null);
   assert.strictEqual(r.tier, 'unavailable');
   assert.strictEqual(r.value, null);
 });
@@ -106,6 +112,30 @@ test('NO estimate: unavailable whole never produces a number, even mid-test', ()
   assert.strictEqual(r.power.wholeTier, 'unavailable');
   assert.strictEqual(r.power.wholeSteady, null);
   assert.strictEqual(r.power.wholePeak, null);
+});
+
+test('no exact samples -> buildReport falls back to estimated and labels it', () => {
+  const samples = [];
+  for (let i = 0; i < 10; i++) {
+    samples.push({ t: i, gpuW: 60, gpuTemp: 70, gpuClock: 2100, cpuLoad: 100,
+      whole: 150, wholeLow: 120, wholeHigh: 190, wholeTier: 'estimated', ac: true });
+  }
+  const r = managerWith(samples).buildReport();
+  assert.strictEqual(r.power.wholeTier, 'estimated');
+  assert(Math.abs(r.power.wholeSteady - 150) < 0.01);
+  assert(r.power.wholeLow != null && r.power.wholeHigh != null, 'range carried');
+});
+
+test('exact samples win over estimated when both present', () => {
+  const samples = [];
+  for (let i = 0; i < 5; i++) {
+    samples.push({ t: i, gpuW: 50, gpuTemp: 70, gpuClock: 2000, cpuLoad: 100,
+      whole: 200, wholeTier: 'estimated', ac: true });
+  }
+  for (let i = 5; i < 10; i++) samples.push(s(i, 50, 72, 2100, 143, 'exact'));
+  const r = managerWith(samples).buildReport();
+  assert.strictEqual(r.power.wholeTier, 'exact');
+  assert(Math.abs(r.power.wholeSteady - 143) < 0.01);
 });
 
 test('exact tier -> whole steady/peak come only from real readings', () => {
