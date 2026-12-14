@@ -63,20 +63,26 @@ function render(d) {
     $('statusText').textContent = '实时采样中 · 每 1.5 秒';
   }
 
-  // Whole-machine power: REAL readings only. Never show an estimate.
-  // On AC there is no whole-system sensor, so show no number and say why.
+  // Whole-machine power: exact reading first, else a clearly-labelled estimate.
+  // The estimate shows a range and an "估算" badge - never passed off as measured.
   const tier = whole.tier || 'unavailable';
   const wholeEl = $('wholeValue');
   if (tier === 'exact' && whole.value != null) {
     wholeEl.textContent = fmt(whole.value, 1);
     wholeEl.classList.remove('range');
+  } else if (tier === 'estimated' && whole.value != null) {
+    const lo = whole.low != null ? fmt(whole.low, 0) : '?';
+    const hi = whole.high != null ? fmt(whole.high, 0) : '?';
+    wholeEl.textContent = lo + '–' + hi;
+    wholeEl.classList.add('range');
   } else {
     wholeEl.textContent = '--';
     wholeEl.classList.remove('range');
   }
   const tierBadge = $('wholeTierDot');
   tierBadge.className = 'tier-badge ' + tier;
-  tierBadge.textContent = tier === 'exact' ? '硬件实测' : '无实测数据';
+  tierBadge.textContent = tier === 'exact' ? '硬件实测'
+    : tier === 'estimated' ? '估算值' : '无数据';
   tierBadge.title = whole.source || '';
   $('wholeSource').textContent = whole.source || '--';
   $('wholeNote').textContent = whole.note || '';
@@ -123,7 +129,9 @@ function render(d) {
   renderHw(s, g);
   // v1.4: energy integral, battery health, threshold alerts
   updateEnergy();
+  updateCost();
   renderBattery(d, s);
+  updateSources(d);
   renderAlerts(s, whole, g);
 }
 
@@ -184,9 +192,17 @@ function updateEnergy() {
   if (!el || !A.integrateEnergy) return;
   const e = A.integrateEnergy(history, 'ms');
   if (!e.intervals) { el.textContent = '--'; $('energyHint').textContent = ''; return; }
-  // Only real (battery-gauge) samples are integrated; no estimates exist.
   el.textContent = e.wh.toFixed(2);
-  $('energyHint').textContent = '（仅电池计实测积分，拔电时累计）';
+  // Be explicit about how much of the total is modelled vs measured.
+  const est = e.whEstimated || 0;
+  const exact = e.whExact || 0;
+  if (est > 0 && exact > 0) {
+    $('energyHint').textContent = '（实测 ' + exact.toFixed(2) + ' + 估算 ' + est.toFixed(2) + ' Wh）';
+  } else if (est > 0) {
+    $('energyHint').textContent = '（整机为估算值积分，非实测）';
+  } else {
+    $('energyHint').textContent = '（电池计实测积分）';
+  }
 }
 
 function renderBattery(d, s) {
@@ -435,7 +451,8 @@ function updateHistCount() {
 function exportHistoryCsv() {
   if (!history.length) { toast('暂无采样数据'); return; }
   const rows = [['time', 'gpu_W', 'gpu_temp_C', 'gpu_util_pct', 'gpu_clock_MHz',
-    'cpu_load_pct', 'cpu_temp_C', 'cpu_temp_source', 'batt_pct', 'whole_W_measured', 'whole_tier', 'runtime_min']];
+    'cpu_load_pct', 'cpu_temp_C', 'cpu_temp_source', 'batt_pct', 'whole_W',
+    'whole_low_W', 'whole_high_W', 'whole_tier', 'runtime_min']];
   history.forEach((h) => {
     const iso = new Date(h.t).toISOString();
     rows.push([
@@ -449,6 +466,8 @@ function exportHistoryCsv() {
       h.cpuTempSrc || '',
       h.battPct == null ? '' : h.battPct,
       h.whole == null ? '' : h.whole,
+      h.wholeLow == null ? '' : h.wholeLow,
+      h.wholeHigh == null ? '' : h.wholeHigh,
       h.wholeTier || '',
       h.runtimeMin == null ? '' : h.runtimeMin
     ]);
@@ -461,6 +480,193 @@ function exportHistoryCsv() {
   a.click();
   setTimeout(() => URL.revokeObjectURL(a.href), 2000);
   toast('采样历史已导出（' + history.length + ' 条）');
+}
+
+// ---------- cost estimate (measured Wh x tariff) ----------
+let pricePerKwh = 0.6;
+function updateCost() {
+  const el = $('costValue');
+  if (!el || !A.costEstimate) return;
+  const e = A.integrateEnergy(history, 'ms');
+  const c = A.costEstimate(e.wh, pricePerKwh);
+  el.textContent = c ? c.cost.toFixed(2) : '--';
+}
+
+// ---------- source transparency ----------
+function updateSources(d) {
+  const box = $('sourceBox');
+  if (!box) return;
+  const s = (d && d.sys) || {};
+  const g = d && d.gpu;
+  const diag = (d && d.diag) || {};
+  const whole = diag.whole || {};
+  const b = whole.breakdown || {};
+  const row = (name, val, tier) => '<div class="src-row"><span class="src-name">' + esc(name) +
+    '</span><span class="src-val">' + esc(val) + '</span>' +
+    (tier ? '<span class="src-tier ' + (tier.cls || '') + '">' + esc(tier.label) + '</span>' : '') + '</div>';
+  let html = '';
+  html += row('整机功耗', whole.value != null ? fmt(whole.value, 1) + ' W (' + (whole.tier || '--') + ')' : '--',
+    whole.tier === 'exact' ? { label: '硬件实测', cls: 'measured' }
+      : whole.tier === 'estimated' ? { label: '组合估算', cls: 'estimate' } : null);
+  html += row('GPU 功耗', g ? fmt(g.powerDrawW, 1) + ' W · nvidia-smi' : '--',
+    g ? { label: '硬件实测', cls: 'measured' } : null);
+  if (b.cpuMeasured) {
+    html += row('CPU 功耗', fmt(b.cpuW, 1) + ' W · ' + (b.cpuSource || 'firmware'),
+      { label: '固件实测', cls: 'firmware' });
+  } else {
+    html += row('CPU 功耗', (b.cpuW != null ? fmt(b.cpuW, 1) + ' W' : '--') + ' · 核心数/负载/频率模型',
+      { label: '模型估算', cls: 'estimate' });
+  }
+  html += row('CPU 温度', (s.cpu_temp_src && s.cpu_temp_c >= 20)
+    ? fmt(s.cpu_temp_c, 0) + ' °C · ' + s.cpu_temp_src : '无传感器',
+    (s.cpu_temp_src && s.cpu_temp_c >= 20) ? { label: '硬件实测', cls: 'measured' } : null);
+  html += row('电池放电率', s.batt_present ? fmt((s.discharge_rate_mw || 0) / 1000, 1) + ' W · 电池计' : '无电池',
+    s.batt_present ? { label: '硬件实测', cls: 'measured' } : null);
+  html += row('电量 / 健康', s.batt_present ? fmt(s.batt_pct, 0) + '% · ' + ((d.battery && d.battery.healthPct) ? fmt(d.battery.healthPct, 1) + '%' : '--') : '--',
+    s.batt_present ? { label: '电池计', cls: 'measured' } : null);
+  box.innerHTML = html;
+  window.__wattSources = {
+    whole: whole.tier, gpu: g ? 'nvidia-smi' : null,
+    cpu: b.cpuMeasured ? b.cpuSource : 'model',
+    cpuTemp: s.cpu_temp_src || null, notes: whole.note || ''
+  };
+}
+
+async function copyDiagnostics() {
+  const s = (latest && latest.sys) || {};
+  const g = latest && latest.gpu;
+  const diag = (latest && latest.diag) || {};
+  const whole = diag.whole || {};
+  const lines = [
+    'WattViz diagnostics',
+    'time: ' + new Date().toISOString(),
+    'OS: ' + (s.os_name || '--') + ' | ' + (s.manufacturer || '') + ' ' + (s.model || ''),
+    'CPU: ' + (s.cpu_name || '--') + ' | ' + (s.cpu_cores || 0) + 'C/' + (s.cpu_threads || 0) + 'T',
+    'GPU: ' + (g ? g.name + ' | driver ' + (g.driver || '--') : 'none'),
+    'whole: ' + (whole.value != null ? whole.value + ' W [' + whole.tier + ']' : '--'),
+    'whole source: ' + (whole.source || '--'),
+    'whole note: ' + (whole.note || '--'),
+    'breakdown: ' + JSON.stringify(whole.breakdown || {}),
+    'cpu temp: ' + (s.cpu_temp_c || 0) + ' C via ' + (s.cpu_temp_src || 'none'),
+    'battery: ' + (s.batt_pct || 0) + '% | AC=' + !!s.ac_online + ' | health=' + ((latest && latest.battery && latest.battery.healthPct) || '--')
+  ];
+  const text = lines.join('\n');
+  try { await navigator.clipboard.writeText(text); toast('诊断信息已复制'); }
+  catch (_) {
+    const ta = document.createElement('textarea');
+    ta.value = text; document.body.appendChild(ta); ta.select();
+    try { document.execCommand('copy'); toast('诊断信息已复制'); } catch (_) { toast('复制失败'); }
+    document.body.removeChild(ta);
+  }
+}
+
+// ---------- wake source diagnostics ----------
+async function refreshWake() {
+  const btn = $('btnWakeRefresh');
+  if (btn) btn.disabled = true;
+  try {
+    const w = await PS.wakeSources();
+    const box = $('wakeBox');
+    if (!w || !w.available) {
+      box.innerHTML = '<div class="wake-empty">未获取到唤醒源信息（本机 powercfg 可能不支持或权限不足）。</div>';
+      return;
+    }
+    let html = '';
+    if (w.lastWake) html += '<div class="wake-line"><b>最近一次唤醒：</b>' + esc(w.lastWake) + '</div>';
+    if (w.wakeArmedCount != null) html += '<div class="wake-line"><b>历史唤醒次数：</b>' + esc(String(w.wakeArmedCount)) + '</div>';
+    if (w.devices && w.devices.length) {
+      html += '<div class="wake-line" style="margin-top:6px"><b>允许唤醒的设备（' + w.devices.length + '）：</b></div>';
+      html += w.devices.map((d) => '<div class="wake-line">· ' + esc(d) + '</div>').join('');
+    }
+    box.innerHTML = html;
+  } catch (e) { $('wakeBox').textContent = '读取失败：' + (e && e.message || 'unknown'); }
+  finally { if (btn) btn.disabled = false; }
+}
+
+// ---------- per-process power share ----------
+async function refreshProcessShare() {
+  const btn = $('btnProcRefresh');
+  if (btn) btn.disabled = true;
+  try {
+    const r = await PS.processShare({ topN: 10 });
+    const box = $('procBox');
+    if (!r || !r.rows || !r.rows.length) {
+      box.innerHTML = '<div class="wake-empty">' + esc((r && r.note) || '暂无进程 CPU 时间变化，稍后再试。') + '</div>';
+      return;
+    }
+    const maxW = Math.max(...r.rows.map((x) => x.shareW), 1);
+    let html = '<div class="tier-pill">估算 · 按 CPU 时间占比分摊整机 ' + fmt(r.totalW, 0) + ' W</div>';
+    html += r.rows.map((x) => '<div class="proc-row"><span class="proc-name" title="' + esc(x.name) + '">' + esc(x.name) +
+      '</span><span class="proc-track"><span class="proc-fill" style="width:' + (x.shareW / maxW * 100).toFixed(0) + '%"></span></span>' +
+      '<span class="proc-w">' + fmt(x.shareW, 1) + ' W</span></div>').join('');
+    html += '<div class="cal-note" style="margin-top:8px">' + esc(r.note || '') + '</div>';
+    box.innerHTML = html;
+  } catch (e) { $('procBox').textContent = '读取失败：' + (e && e.message || 'unknown'); }
+  finally { if (btn) btn.disabled = false; }
+}
+
+// ---------- external power meter calibration ----------
+function parseCalCsv(text) {
+  const out = [];
+  const lines = String(text).split(/\r?\n/);
+  for (const line of lines) {
+    if (!line.trim()) continue;
+    const cols = line.split(',');
+    if (cols.length < 2) continue;
+    const raw = cols[0].trim().replace(/^"|"$/g, '');
+    let t = Number(raw);
+    if (!Number.isFinite(t)) { const p = Date.parse(raw); t = Number.isFinite(p) ? p : NaN; }
+    const watts = Number(String(cols[1]).trim().replace(/^"|"$/g, ''));
+    if (Number.isFinite(t) && Number.isFinite(watts) && watts > 0) out.push({ t, watts });
+  }
+  return out;
+}
+async function onCalFile(file) {
+  const box = $('calBox');
+  try {
+    const text = await file.text();
+    const external = parseCalCsv(text);
+    if (!external.length) { box.textContent = 'CSV 无有效数据（需两列：时间戳,瓦数）。'; return; }
+    const r = A.calibrate(history, external);
+    if (!r || !r.valid) { box.textContent = '没有可与估算档对齐的样本（需在插电/估算状态下采样，且时间相近）。'; return; }
+    if (r.reason === 'insufficient-pairs') {
+      box.innerHTML = '<div class="cal-note">有效配对仅 ' + r.valid + ' 组，至少需要 3 组才能统计。</div>';
+      return;
+    }
+    const sign = r.meanDeltaW > 0 ? '高估' : r.meanDeltaW < 0 ? '低估' : '一致';
+    box.innerHTML = '<div class="cal-stat">' +
+      '<div>有效配对 <b>' + r.valid + '</b></div>' +
+      '<div>软件均值 <b>' + fmt(r.meanSoftwareW, 1) + '</b> W</div>' +
+      '<div>功率计均值 <b>' + fmt(r.meanExternalW, 1) + '</b> W</div>' +
+      '<div>平均偏差 <b>' + fmt(r.meanDeltaW, 1) + '</b> W（' + sign + '）</div>' +
+      '<div>平均绝对偏差 <b>' + fmt(r.meanAbsW, 1) + '</b> W</div>' +
+      '<div>RMS 偏差 <b>' + fmt(r.rmsW, 1) + '</b> W</div></div>' +
+      '<div class="cal-note">仅对照估算档（estimated）；正值=软件高估，负值=软件低估。电池计实测读数为另一口径，不参与校准。</div>';
+  } catch (e) { box.textContent = '解析失败：' + (e && e.message || 'unknown'); }
+}
+
+// ---------- local read-only API ----------
+async function toggleLocalApi() {
+  const btn = $('btnLocalApi');
+  const hint = $('apiHint');
+  btn.disabled = true;
+  try {
+    const st = await PS.localApiStatus();
+    if (st && st.running) {
+      await PS.localApiStop();
+      btn.textContent = '启动';
+      hint.innerHTML = '本地接口已停止。开启后可用脚本读取 <code>http://127.0.0.1:18760/api/snapshot</code>';
+      toast('本地接口已停止');
+    } else {
+      const r = await PS.localApiStart(18760);
+      if (r && r.ok) {
+        btn.textContent = '停止';
+        hint.innerHTML = '运行中：<code>http://127.0.0.1:' + r.port + '/api/snapshot</code> · /api/history · /api/health。仅本机只读。';
+        toast('本地接口已启动');
+      } else toast('启动失败：' + (r && r.msg || 'unknown'));
+    }
+  } catch (e) { toast('操作失败：' + (e && e.message || 'unknown')); }
+  finally { btn.disabled = false; }
 }
 
 // ---------- wiring ----------
@@ -505,6 +711,36 @@ function init() {
     e.target.disabled = false;
     if (latest) render(latest);
   });
+  // Added features wiring.
+  pricePerKwh = Number(prefs0.pricePerKwh) || 0.6;
+  const priceEl = $('priceInput');
+  if (priceEl) {
+    priceEl.value = String(pricePerKwh);
+    priceEl.addEventListener('input', () => {
+      const v = Number(priceEl.value);
+      pricePerKwh = Number.isFinite(v) && v > 0 && v <= 100 ? v : 0;
+      savePref({ pricePerKwh });
+      updateCost();
+    });
+  }
+  $('btnCopyDiag').addEventListener('click', copyDiagnostics);
+  $('btnWakeRefresh').addEventListener('click', refreshWake);
+  $('btnProcRefresh').addEventListener('click', refreshProcessShare);
+  $('btnLocalApi').addEventListener('click', toggleLocalApi);
+  if (PS.localApiStatus) PS.localApiStatus().then((st) => {
+    if (st && st.running) {
+      $('btnLocalApi').textContent = '停止';
+      $('apiHint').innerHTML = '运行中：<code>http://127.0.0.1:' + st.port + '/api/snapshot</code> · /api/history · /api/health。仅本机只读。';
+    }
+  }).catch(() => {});
+  if ($('btnCalPick') && $('calFile')) {
+    $('btnCalPick').addEventListener('click', () => $('calFile').click());
+    $('calFile').addEventListener('change', (e) => {
+      const f = e.target.files && e.target.files[0];
+      if (f) onCalFile(f);
+      e.target.value = '';
+    });
+  }
   $('btnTheme').addEventListener('click', () => {
     const next = document.documentElement.getAttribute('data-theme') === 'dark' ? 'light' : 'dark';
     applyTheme(next);
@@ -558,7 +794,8 @@ function init() {
       whole: whole.value != null ? whole.value : null,
       wholeLow: whole.low != null ? whole.low : null,
       wholeHigh: whole.high != null ? whole.high : null,
-      wholeTier: whole.tier || 'unknown' });
+      wholeTier: whole.tier || 'unknown',
+      wholeBreakdown: whole.breakdown || null });
     if (history.length > 180) history.shift();
     updateHistCount();
     renderChart();
