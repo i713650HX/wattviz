@@ -1,9 +1,12 @@
 'use strict';
 // WattViz stress-test engine.
-// Manages three independent loads:
-//   dGPU  - compiled cuda-worker.exe (PTX FMA kernel, full NVIDIA GPU load)
-//   iGPU  - a hidden BrowserWindow running a heavy WebGL shader
+// Manages six independent loads (the original three plus three sub-loads):
+//   dgpu  - compiled cuda-worker.exe (PTX FMA kernel, full NVIDIA GPU load)
+//   igpu  - a hidden BrowserWindow running a heavy WebGL shader
 //   cpu   - worker_threads doing integer math on all logical cores
+//   fpu   - worker_threads doing floating-point math on all logical cores
+//   mem   - worker_threads chasing pointers in a bounded 64 MB buffer
+//   cache - worker_threads hammering a small L1/L2-sized array
 // Samples power/thermal/frequency during the run and builds a report.
 // Safety: auto-stop when temperature exceeds a configurable ceiling.
 // All text is ASCII-only (Windows console safe).
@@ -41,18 +44,85 @@ for (;;) {
 }
 `;
 
+// Floating-point pipeline stress. sin/cos/sqrt are mixed so the JIT cannot
+// fold the loop away. The result is accumulated into a global and read back
+// on the next outer pass, forcing the math to stay live.
+const FPU_WORKER_CODE = `
+let acc = globalThis.__fpuAcc || 0.12345;
+for (;;) {
+  for (let i = 0; i < 1000000; i++) {
+    acc = Math.sin(acc) + Math.cos(acc * 0.5) + Math.sqrt(Math.abs(acc) + 1);
+  }
+  globalThis.__fpuAcc = acc;
+  acc = globalThis.__fpuAcc;
+}
+`;
+
+// Memory bandwidth/latency stress. A bounded buffer (64 MB per worker by
+// default) is linked into a pseudo-random pointer chain using an odd stride;
+// each read depends on the previous one, which defeats the hardware
+// prefetcher. Allocation failure leaves the worker idle until terminate()
+// rather than crashing the worker or the main process.
+const MEM_WORKER_CODE = `
+const { workerData } = require('worker_threads');
+const mb = Math.max(1, Math.min(Number(workerData && workerData.mb) || 64, 256));
+try {
+  const array = new BigInt64Array(Math.floor(mb * 1024 * 1024 / 8));
+  const n = array.length;
+  // Odd stride is coprime with 2^23, so the chain visits every slot once.
+  const stride = n > 2 ? (Math.floor(n / 2) | 1) : 1;
+  for (let i = 0; i < n; i++) array[i] = BigInt((i + stride) % n);
+  let idx = 0n;
+  let sink = 0n;
+  for (;;) {
+    for (let k = 0; k < 65536; k++) {
+      const at = Number(idx);
+      const next = array[at];
+      array[at] = next;
+      idx = next;
+      sink ^= next;
+    }
+    globalThis.__memSink = sink;
+  }
+} catch (_) {
+  // Out of memory: stay alive but idle; main process terminates us later.
+  setInterval(() => {}, 1000);
+}
+`;
+
+// Cache stress. A small hot array (32K elements / 128 KB) stays resident in
+// L1/L2, so repeated read-modify-write cycles generate cache-level pressure
+// with no main-memory traffic - the contrast to MEM_WORKER_CODE.
+const CACHE_WORKER_CODE = `
+const arr = new Int32Array(32768);
+for (let i = 0; i < arr.length; i++) arr[i] = i | 1;
+let acc = 0;
+let v = 0;
+for (;;) {
+  for (let i = 0; i < arr.length; i++) {
+    v = arr[i] + 1;
+    arr[i] = v;
+    acc = (acc + v) | 0;
+  }
+  globalThis.__cacheAcc = acc;
+}
+`;
+
 class StressManager {
   constructor(opts = {}) {
     this.onSample = opts.onSample || (() => {});
     this.onState = opts.onState || (() => {});
     this.running = false;
-    this.loads = { dgpu: false, igpu: false, cpu: false };
+    this.loads = { dgpu: false, igpu: false, cpu: false, fpu: false, mem: false, cache: false };
     this.duration = 0;
     this.tempCeiling = 88;
     this.startAt = 0;
     this.timer = null;
     this.cudaProc = null;
     this.cpuWorkers = [];
+    this.fpuWorkers = [];
+    this.memWorkers = [];
+    this.cacheWorkers = [];
     this.igpuWindow = null;
     this.samples = [];
     this.stopReason = '';
@@ -62,13 +132,18 @@ class StressManager {
     this.stopRequested = false;
   }
 
-  // mode: { dgpu, igpu, cpu }, duration seconds, tempCeiling C
+  // mode: { dgpu, igpu, cpu, fpu, mem, cache }, duration seconds, tempCeiling C
   async start(mode, duration, tempCeiling) {
     if (this.running) return { ok: false, error: 'already running' };
     // BUGFIX: IPC callers can omit opts entirely; never dereference undefined.
     const m = mode && typeof mode === 'object' ? mode : {};
-    this.loads = { dgpu: !!m.dgpu, igpu: !!m.igpu, cpu: !!m.cpu };
-    if (!this.loads.dgpu && !this.loads.igpu && !this.loads.cpu) {
+    this.loads = {
+      dgpu: !!m.dgpu, igpu: !!m.igpu, cpu: !!m.cpu,
+      fpu: !!m.fpu, mem: !!m.mem, cache: !!m.cache
+    };
+    const any = this.loads.dgpu || this.loads.igpu || this.loads.cpu ||
+      this.loads.fpu || this.loads.mem || this.loads.cache;
+    if (!any) {
       return { ok: false, error: 'no load selected' };
     }
     this.duration = Math.max(1, Number(duration) || 30);
@@ -95,7 +170,19 @@ class StressManager {
         if (!r.ok) throw new Error(r.error);
         started.push('dgpu');
       }
-      if (this.loads.cpu) { this.startCpu(); started.push('cpu'); }
+      // BUGFIX: the four CPU-side loads must SHARE one core budget. Giving
+      // each group (n-2) workers meant a 20-thread machine with all four
+      // checked spawned 72 workers, starving the PowerShell/nvidia-smi
+      // collector -> sampling stalled and reports became meaningless. Split
+      // the spare cores across whichever CPU-side groups are enabled.
+      const cpuGroups = ['cpu', 'fpu', 'mem', 'cache'].filter((k) => this.loads[k]);
+      const totalCores = Math.max(1, (require('os').cpus() || [{}]).length);
+      const spare = totalCores > 2 ? totalCores - 2 : 1;
+      const perGroup = Math.max(1, Math.floor(spare / Math.max(1, cpuGroups.length)));
+      if (this.loads.cpu) { this.startCpu(perGroup); started.push('cpu'); }
+      if (this.loads.fpu) { this.startFpu(perGroup); started.push('fpu'); }
+      if (this.loads.mem) { this.startMem(perGroup); started.push('mem'); }
+      if (this.loads.cache) { this.startCache(perGroup); started.push('cache'); }
       if (this.loads.igpu) { this.startIgpu(); started.push('igpu'); }
     } catch (e) {
       // BUGFIX: set running=false BEFORE stopAll(). Otherwise killing an already
@@ -165,17 +252,58 @@ class StressManager {
     return { ok: true };
   }
 
-  startCpu() {
+  startCpu(count) {
     const n = Math.max(1, (require('os').cpus() || [{}]).length);
     // Leave two logical cores free so the PowerShell collector and nvidia-smi
     // can still be spawned under load. One core was not enough: spawn() failed
     // with ERROR_ACCESS_DENIED / exit 5 when all-but-one cores were busy.
-    const usable = n > 2 ? n - 2 : 1;
+    // `count` is the shared per-group budget computed in start(); when called
+    // directly (tests) fall back to the whole spare budget.
+    const usable = Math.max(1, Number(count) || (n > 2 ? n - 2 : 1));
     for (let i = 0; i < usable; i++) {
       try {
         const w = new Worker(CPU_WORKER_CODE, { eval: true, workerData: { seed: 12345 + i } });
         w.on('error', () => {});
         this.cpuWorkers.push(w);
+      } catch (_) {}
+    }
+  }
+
+  // Shared core budget with cpu: leave two logical cores for the collector
+  // and nvidia-smi. Same loop shape as startCpu(), no postMessage flooding.
+  startFpu(count) {
+    const n = Math.max(1, (require('os').cpus() || [{}]).length);
+    const usable = Math.max(1, Number(count) || (n > 2 ? n - 2 : 1));
+    for (let i = 0; i < usable; i++) {
+      try {
+        const w = new Worker(FPU_WORKER_CODE, { eval: true });
+        w.on('error', () => {});
+        this.fpuWorkers.push(w);
+      } catch (_) {}
+    }
+  }
+
+  // Memory load is capped to avoid OOM: 64 MB per worker, at most 8 workers.
+  startMem(count) {
+    const n = Math.max(1, (require('os').cpus() || [{}]).length);
+    const usable = Math.max(1, Math.min(Number(count) || (n > 2 ? n - 2 : 1), 8));
+    for (let i = 0; i < usable; i++) {
+      try {
+        const w = new Worker(MEM_WORKER_CODE, { eval: true, workerData: { mb: 64 } });
+        w.on('error', () => {});
+        this.memWorkers.push(w);
+      } catch (_) {}
+    }
+  }
+
+  startCache(count) {
+    const n = Math.max(1, (require('os').cpus() || [{}]).length);
+    const usable = Math.max(1, Number(count) || (n > 2 ? n - 2 : 1));
+    for (let i = 0; i < usable; i++) {
+      try {
+        const w = new Worker(CACHE_WORKER_CODE, { eval: true });
+        w.on('error', () => {});
+        this.cacheWorkers.push(w);
       } catch (_) {}
     }
   }
@@ -221,14 +349,15 @@ class StressManager {
     const cpuTemp = Number(d.sys.cpu_temp_c) || 0;
     const cpuTempSrc = String(d.sys.cpu_temp_src || '');
     const ac = d.sys.ac_online === true;
-    // Whole-system power: real battery-gauge reading only (no estimate).
+    // Whole-system power: exact reading first, else component-sum estimate.
+    // Carry the whole band so energy integration can use the estimate range.
     const wp = collector.wholePower(d.sys, d.gpu);
     const whole = wp.value;
     const wholeTier = wp.tier;
     const rec = {
       t: +elapsed.toFixed(1), gpuW, gpuTemp, gpuUtil, gpuClock, cpuLoad,
       cpuTemp, cpuTempSrc,
-      whole, wholeTier, ac
+      whole, wholeLow: wp.low, wholeHigh: wp.high, wholeTier, ac
     };
     this.samples.push(rec);
     this.onSample(rec);
@@ -304,6 +433,12 @@ class StressManager {
     }
     for (const w of this.cpuWorkers) { try { w.terminate(); } catch (_) {} }
     this.cpuWorkers = [];
+    for (const w of this.fpuWorkers) { try { w.terminate(); } catch (_) {} }
+    this.fpuWorkers = [];
+    for (const w of this.memWorkers) { try { w.terminate(); } catch (_) {} }
+    this.memWorkers = [];
+    for (const w of this.cacheWorkers) { try { w.terminate(); } catch (_) {} }
+    this.cacheWorkers = [];
     if (this.onIgpuRequest) this.onIgpuRequest(false);
   }
 
@@ -332,11 +467,15 @@ class StressManager {
     const gpuSteady = avg(steady.map(x => x.gpuW).filter(x => x > 0));
     const tempSteady = avg(steady.map(x => x.gpuTemp).filter(x => x > 0));
     const clockSteady = avg(steady.map(x => x.gpuClock).filter(x => x > 0));
-    // Whole-system numbers come ONLY from real battery-gauge readings (tier
-    // 'exact'). No estimates exist; legacy 'estimated' rows from old archives
-    // are never used. A mid-test plug/unplug simply drops the non-exact part.
-    const exactSamples = steady.filter(x => x.wholeTier === 'exact' && x.whole != null);
-    const wholeSteady = avg(exactSamples.map(x => x.whole));
+    // Prefer real battery-gauge readings ('exact'). If none exist (e.g. the
+    // whole run was on AC), fall back to the component-sum 'estimated' samples
+    // - but keep the tier so the UI labels them as estimates, never as measured.
+    const usable = (tier) => steady.filter(x => x.wholeTier === tier && x.whole != null);
+    const exactSamples = usable('exact');
+    const estSamples = usable('estimated');
+    const wholeSamples = exactSamples.length ? exactSamples : estSamples;
+    const wholeTier = exactSamples.length ? 'exact' : (estSamples.length ? 'estimated' : 'unavailable');
+    const wholeSteady = avg(wholeSamples.map(x => x.whole));
     const max = (arr) => arr.length ? Math.max(...arr) : 0;
     const min = (arr) => arr.length ? Math.min(...arr) : 0;
     // Stability: clock drop from peak to steady indicates power/thermal limit.
@@ -354,9 +493,15 @@ class StressManager {
         gpuPeak: +max(gpuWs).toFixed(1),
         gpuSteady: +gpuSteady.toFixed(1),
         gpuAvg: +avg(gpuWs).toFixed(1),
-        wholePeak: exactSamples.length ? +max(exactSamples.map(x => x.whole)).toFixed(1) : null,
-        wholeSteady: exactSamples.length ? +wholeSteady.toFixed(1) : null,
-        wholeTier: exactSamples.length ? 'exact' : 'unavailable'
+        wholePeak: wholeSamples.length ? +max(wholeSamples.map(x => x.whole)).toFixed(1) : null,
+        wholeSteady: wholeSamples.length ? +wholeSteady.toFixed(1) : null,
+        wholeLow: wholeSamples.length
+          ? +(wholeTier === 'exact' ? wholeSteady
+              : (avg(wholeSamples.map(x => x.wholeLow)) || wholeSteady)).toFixed(1) : null,
+        wholeHigh: wholeSamples.length
+          ? +(wholeTier === 'exact' ? wholeSteady
+              : (avg(wholeSamples.map(x => x.wholeHigh)) || wholeSteady)).toFixed(1) : null,
+        wholeTier
       },
       thermal: {
         peak: +max(temps).toFixed(1),
@@ -404,4 +549,6 @@ class StressManager {
   }
 }
 
-module.exports = { StressManager, CPU_WORKER_CODE };
+module.exports = {
+  StressManager, CPU_WORKER_CODE, FPU_WORKER_CODE, MEM_WORKER_CODE, CACHE_WORKER_CODE
+};
