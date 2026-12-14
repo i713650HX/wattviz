@@ -7,13 +7,15 @@
 // Two time bases are used in the app:
 //   'ms' - live history uses epoch milliseconds
 //   's'  - stress samples use elapsed seconds
-// Only exact hardware readings are integrated. Anything without a real
-// whole-system sensor contributes zero - no estimates are ever counted.
+// Both EXACT (battery gauge) and ESTIMATED (component-sum) samples are
+// integrated, but tracked separately so the UI can state how much of the total
+// is measured vs estimated. Anything 'unavailable' contributes zero.
 function integrateEnergy(samples, unit) {
   const list = Array.isArray(samples) ? samples : [];
   const ms = unit !== 's';
   let lastT = null;
   let wh = 0, lowWh = 0, highWh = 0, gpuWh = 0;
+  let whExact = 0, whEstimated = 0;
   let intervals = 0, seconds = 0;
 
   for (const s of list) {
@@ -30,16 +32,22 @@ function integrateEnergy(samples, unit) {
         const h = dt / 3600;
         intervals++;
         seconds += dt;
-        // Only a real battery-gauge reading counts. Legacy 'estimated' rows
-        // from old archives are deliberately ignored - no estimate is ever
-        // integrated into energy. wholeLow/wholeHigh are kept only as
-        // compatibility fields and mirror the exact value.
+        // Exact (battery gauge) and estimated (component-sum) both count, but
+        // are accumulated separately. 'unavailable' rows contribute zero.
+        // wholeLow/wholeHigh carry the estimate band; exact rows mirror value.
         const tier = s.wholeTier;
         const mid = Number(s.whole);
-        if (tier === 'exact' && Number.isFinite(mid) && mid > 0) {
+        const isExact = tier === 'exact';
+        const isEst = tier === 'estimated';
+        if ((isExact || isEst) && Number.isFinite(mid) && mid > 0) {
           wh += mid * h;
-          lowWh += mid * h;
-          highWh += mid * h;
+          const lo = isEst && Number.isFinite(Number(s.wholeLow)) && Number(s.wholeLow) > 0
+            ? Number(s.wholeLow) : mid;
+          const hi = isEst && Number.isFinite(Number(s.wholeHigh)) && Number(s.wholeHigh) > 0
+            ? Number(s.wholeHigh) : mid;
+          lowWh += lo * h;
+          highWh += hi * h;
+          if (isExact) whExact += mid * h; else whEstimated += mid * h;
         }
         const gpuW = Number(s.gpuW);
         if (Number.isFinite(gpuW) && gpuW > 0) gpuWh += gpuW * h;
@@ -52,6 +60,8 @@ function integrateEnergy(samples, unit) {
     lowWh: +lowWh.toFixed(3),
     highWh: +highWh.toFixed(3),
     gpuWh: +gpuWh.toFixed(3),
+    whExact: +whExact.toFixed(3),
+    whEstimated: +whEstimated.toFixed(3),
     intervals,
     seconds: +seconds.toFixed(1)
   };
@@ -97,14 +107,12 @@ function scoreStress(report) {
     detail: temp > 0 ? '稳态 ' + temp.toFixed(0) + ' / 上限 ' + ceiling + ' C' : '无温度读数'
   });
 
-  // 10 pts: power-delivery confidence. An exact battery-gauge reading is the
-  // only real whole-system measurement; without one confidence is halved.
+  // 10 pts: power-delivery confidence. Three tiers: exact battery-gauge (1.0),
+  // component-sum estimate (0.7), no whole-system data at all (0.45).
   // Sample count also matters: a 2-point run under heavy load is not as
   // trustworthy as a full dataset, so scale confidence by sample sufficiency.
   const tier = p.wholeTier;
-  // exact = real battery-gauge reading; anything else (unavailable / legacy)
-  // has no real whole-system measurement, so lower confidence.
-  const baseConf = tier === 'exact' ? 1 : 0.5;
+  const baseConf = tier === 'exact' ? 1 : (tier === 'estimated' ? 0.7 : 0.45);
   // 8+ samples = full confidence; 2 samples = half. Under full load the
   // collector may only yield a couple of points, so don't overstate the score.
   const n = Number(report.samples);
@@ -113,7 +121,7 @@ function scoreStress(report) {
   parts.push({
     label: '数据可信度', max: 10,
     score: +(10 * conf).toFixed(1),
-    detail: (tier === 'exact' ? '电池计实测' : '无整机实测')
+    detail: (tier === 'exact' ? '电池计实测' : tier === 'estimated' ? '组合估算' : '无整机数据')
       + ' · ' + (Number.isFinite(n) ? n + ' 点采样' : '样本未知')
   });
 
@@ -198,8 +206,93 @@ function compareReports(a, b) {
   });
 }
 
+// Cost of measured/estimated energy at a given CNY-per-kWh tariff.
+// Returns null for non-positive / non-finite input or an excessive tariff.
+// Pure: never mutates its arguments.
+function costEstimate(energyWh, pricePerKwh) {
+  const wh = Number(energyWh);
+  const price = Number(pricePerKwh);
+  if (!Number.isFinite(wh) || wh <= 0) return null;
+  if (!Number.isFinite(price) || price <= 0 || price > 100) return null;
+  const kwh = +(wh / 1000).toFixed(4);
+  return {
+    kwh,
+    cost: +(kwh * price).toFixed(2),
+    currency: 'CNY',
+    pricePerKwh: price
+  };
+}
+
+// Align wall-meter readings with estimated-tier software samples.
+// Only 'estimated' samples count: battery-gauge ('exact') readings use a
+// different measurement basis and must never be compared to AC wall power.
+// Each external point maps to its closest estimated sample within 5 s; each
+// sample is paired at most once, with its closest external point (dedupe).
+// delta = software - external, so a positive value means software overstated
+// the draw. Returns null statistics when fewer than 3 pairs survive.
+function calibrate(samples, external) {
+  const sl = Array.isArray(samples) ? samples : [];
+  const el = Array.isArray(external) ? external : [];
+  const maxDt = 5000;
+  const insufficient = {
+    valid: 0, reason: 'insufficient-pairs', meanDeltaW: null, meanAbsW: null,
+    rmsW: null, meanSoftwareW: null, meanExternalW: null,
+    sampleTiers: 'estimated-only'
+  };
+
+  const est = [];
+  for (const s of sl) {
+    if (!s || typeof s !== 'object') continue;
+    if (s.wholeTier !== 'estimated') continue;
+    const t = Number(s.t);
+    const w = Number(s.whole);
+    if (!Number.isFinite(t) || !Number.isFinite(w)) continue;
+    est.push({ t, w });
+  }
+  if (!est.length) return insufficient;
+
+  // One pass over external points: nearest sample within the time window,
+  // then keep only the closest external point per sample index.
+  const best = new Map();
+  for (const e of el) {
+    if (!e || typeof e !== 'object') continue;
+    const t = Number(e.t);
+    const watts = Number(e.watts);
+    if (!Number.isFinite(t) || !Number.isFinite(watts)) continue;
+    let idx = -1, dist = Infinity;
+    for (let i = 0; i < est.length; i++) {
+      const d = Math.abs(t - est[i].t);
+      if (d < dist) { dist = d; idx = i; }
+    }
+    if (idx < 0 || dist > maxDt) continue;
+    const prev = best.get(idx);
+    if (!prev || dist < prev.dist) best.set(idx, { dist, extW: watts, sw: est[idx].w });
+  }
+
+  const deltas = [], softs = [], exts = [];
+  for (const p of best.values()) {
+    deltas.push(p.sw - p.extW);
+    softs.push(p.sw);
+    exts.push(p.extW);
+  }
+  const valid = deltas.length;
+  const round1 = (v) => +v.toFixed(1);
+  if (valid < 3) return { ...insufficient, valid };
+  const sum = (arr) => arr.reduce((a, b) => a + b, 0);
+  return {
+    valid,
+    meanDeltaW: round1(sum(deltas) / valid),
+    meanAbsW: round1(sum(deltas.map(Math.abs)) / valid),
+    rmsW: round1(Math.sqrt(sum(deltas.map((d) => d * d)) / valid)),
+    meanSoftwareW: round1(sum(softs) / valid),
+    meanExternalW: round1(sum(exts) / valid),
+    sampleTiers: 'estimated-only'
+  };
+}
+
 const API = {
-  integrateEnergy, scoreStress, checkThresholds, batteryRuntimeTrend, compareReports, effectiveTemp
+  integrateEnergy, scoreStress, checkThresholds, batteryRuntimeTrend, compareReports,
+  effectiveTemp, costEstimate, calibrate
 };
 if (typeof module !== 'undefined' && module.exports) module.exports = API;
 // Renderer uses the same file via a plain script tag (contextIsolation on).
