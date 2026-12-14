@@ -23,16 +23,31 @@ test('100 W for 30 s integrates to 0.833 Wh (seconds time base)', () => {
   assert(Math.abs(r.wh - 100 * 30 / 3600) < 0.001, JSON.stringify(r));
 });
 
-test('NO estimate: unavailable and legacy estimated rows integrate to zero', () => {
+test('estimated rows integrate but are tracked separately from exact', () => {
   const r = analytics.integrateEnergy([
     { t: 0, whole: 170, wholeLow: 145, wholeHigh: 204, wholeTier: 'estimated' },
     { t: 30, whole: 170, wholeLow: 145, wholeHigh: 204, wholeTier: 'estimated' },
     { t: 60, whole: null, wholeTier: 'unavailable' },
     { t: 90, whole: null, wholeTier: 'unavailable' }
   ], 's');
-  assert.strictEqual(r.wh, 0, JSON.stringify(r));
-  assert.strictEqual(r.lowWh, 0);
-  assert.strictEqual(r.highWh, 0);
+  assert(Math.abs(r.wh - 170 * 30 / 3600) < 0.001, JSON.stringify(r));
+  assert.strictEqual(r.whExact, 0);
+  assert(Math.abs(r.whEstimated - r.wh) < 0.001);
+  assert(r.lowWh < r.wh && r.highWh > r.wh, 'estimate band widens low/high');
+});
+
+test('mixed exact + estimated: total = exact + estimated, reported separately', () => {
+  const r = analytics.integrateEnergy([
+    { t: 0, whole: 100, wholeTier: 'exact' },
+    { t: 30, whole: 100, wholeTier: 'exact' },
+    { t: 60, whole: 200, wholeLow: 160, wholeHigh: 240, wholeTier: 'estimated' },
+    { t: 90, whole: 200, wholeLow: 160, wholeHigh: 240, wholeTier: 'estimated' }
+  ], 's');
+  // Integration is rectangular using the current sample: the interval ending
+  // at t=30 is exact (100W), the two ending at t=60/t=90 are estimated (200W).
+  assert(Math.abs(r.whExact - 100 * 30 / 3600) < 0.001, JSON.stringify(r));
+  assert(Math.abs(r.whEstimated - 200 * 60 / 3600) < 0.001, JSON.stringify(r));
+  assert(Math.abs(r.wh - r.whExact - r.whEstimated) < 0.001);
 });
 
 test('epoch-ms time base works and clock jumps are ignored', () => {
@@ -84,6 +99,13 @@ test('thin dataset (2 samples) lowers the confidence sub-score', () => {
   const thin = analytics.scoreStress(fakeReport({ samples: 2 }));
   assert(full.score > thin.score, 'full=' + full.score + ' thin=' + thin.score);
   assert(thin.parts[3].score < full.parts[3].score, 'confidence not penalised');
+});
+
+test('score confidence ranks exact > estimated > unavailable', () => {
+  const conf = (tier) => analytics.scoreStress(fakeReport({ samples: 20,
+    power: { gpuPeak: 100, gpuSteady: 100, wholeTier: tier } })).parts[3].score;
+  assert(conf('exact') > conf('estimated'), 'exact > estimated');
+  assert(conf('estimated') > conf('unavailable'), 'estimated > unavailable');
 });
 
 test('score handles missing report without throwing', () => {
@@ -217,6 +239,129 @@ await atest('three consecutive collector failures auto-stop the run', async () =
   assert.strictEqual(m.running, false);
   assert(/采集连续失败/.test(m.stopReason), m.stopReason);
   assert(states.some((s) => s.running === false && s.report), 'terminal report emitted');
+});
+
+console.log('\n=== cost estimate ===');
+
+test('costEstimate: 1000 Wh at 0.6 CNY/kWh costs 0.6', () => {
+  const r = analytics.costEstimate(1000, 0.6);
+  assert(r && r.kwh === 1 && r.cost === 0.6, JSON.stringify(r));
+  assert.strictEqual(r.currency, 'CNY');
+  assert.strictEqual(r.pricePerKwh, 0.6);
+});
+
+test('costEstimate: kWh to 4 decimals, cost to 2 decimals', () => {
+  const r = analytics.costEstimate(1234.5678, 0.73);
+  assert.strictEqual(r.kwh, 1.2346, JSON.stringify(r));
+  assert.strictEqual(r.cost, 0.9, JSON.stringify(r));
+});
+
+test('costEstimate: non-positive, non-finite or >100 tariff returns null', () => {
+  assert.strictEqual(analytics.costEstimate(-1, 0.6), null);
+  assert.strictEqual(analytics.costEstimate(0, 0.6), null);
+  assert.strictEqual(analytics.costEstimate(NaN, 0.6), null);
+  assert.strictEqual(analytics.costEstimate('abc', 0.6), null);
+  assert.strictEqual(analytics.costEstimate(1000, 0), null);
+  assert.strictEqual(analytics.costEstimate(1000, -0.6), null);
+  assert.strictEqual(analytics.costEstimate(1000, NaN), null);
+  assert.strictEqual(analytics.costEstimate(1000, Infinity), null);
+  assert.strictEqual(analytics.costEstimate(1000, 101), null);
+  assert(analytics.costEstimate(1000, 100), 'price exactly 100 is legal');
+});
+
+console.log('\n=== external meter calibration ===');
+
+test('calibrate: 5 estimated samples, software 10 W above wall meter', () => {
+  const base = 1700000000000;
+  const samples = [0, 1000, 2000, 3000, 4000].map((o) => ({
+    t: base + o, whole: 200, wholeLow: 180, wholeHigh: 220, wholeTier: 'estimated'
+  }));
+  const external = [0, 1000, 2000, 3000, 4000].map((o) => ({ t: base + o, watts: 190 }));
+  const r = analytics.calibrate(samples, external);
+  assert.strictEqual(r.valid, 5, JSON.stringify(r));
+  assert.strictEqual(r.meanDeltaW, 10, JSON.stringify(r));
+  assert.strictEqual(r.meanAbsW, 10);
+  assert.strictEqual(r.rmsW, 10);
+  assert.strictEqual(r.meanSoftwareW, 200);
+  assert.strictEqual(r.meanExternalW, 190);
+  assert.strictEqual(r.sampleTiers, 'estimated-only');
+});
+
+test('calibrate: exact-tier samples are excluded from pairing', () => {
+  const base = 1700000000000;
+  const samples = [
+    { t: base, whole: 300, wholeTier: 'exact' },
+    { t: base + 1000, whole: 200, wholeTier: 'estimated' },
+    { t: base + 2000, whole: 200, wholeTier: 'estimated' },
+    { t: base + 3000, whole: 200, wholeTier: 'estimated' }
+  ];
+  const external = [
+    { t: base, watts: 290 },
+    { t: base + 1000, watts: 190 },
+    { t: base + 2000, watts: 190 },
+    { t: base + 3000, watts: 190 }
+  ];
+  const r = analytics.calibrate(samples, external);
+  assert.strictEqual(r.valid, 3, JSON.stringify(r));
+  assert.strictEqual(r.meanDeltaW, 10, JSON.stringify(r));
+});
+
+test('calibrate: external points over 5 s from any sample are discarded', () => {
+  const base = 1700000000000;
+  const samples = [0, 1000, 2000, 3000, 4000].map((o) => ({
+    t: base + o, whole: 200, wholeTier: 'estimated'
+  }));
+  const external = [
+    { t: base - 6000, watts: 190 },
+    { t: base, watts: 190 },
+    { t: base + 1000, watts: 190 },
+    { t: base + 2000, watts: 190 },
+    { t: base + 3000, watts: 190 },
+    { t: base + 4000, watts: 190 }
+  ];
+  const r = analytics.calibrate(samples, external);
+  assert.strictEqual(r.valid, 5, JSON.stringify(r));
+  assert.strictEqual(r.meanDeltaW, 10, JSON.stringify(r));
+});
+
+test('calibrate: duplicate external per sample keeps the closest one', () => {
+  const base = 1700000000000;
+  const samples = [0, 3000, 6000, 9000].map((o) => ({
+    t: base + o, whole: 200, wholeTier: 'estimated'
+  }));
+  const external = [
+    { t: base, watts: 150 },
+    { t: base + 300, watts: 190 },
+    { t: base + 3000, watts: 190 },
+    { t: base + 6000, watts: 190 },
+    { t: base + 9000, watts: 190 }
+  ];
+  const r = analytics.calibrate(samples, external);
+  assert.strictEqual(r.valid, 4, JSON.stringify(r));
+  assert.strictEqual(r.meanDeltaW, 20, JSON.stringify(r));
+});
+
+test('calibrate: fewer than 3 pairs returns insufficient-pairs', () => {
+  const base = 1700000000000;
+  const samples = [
+    { t: base, whole: 200, wholeTier: 'estimated' },
+    { t: base + 1000, whole: 200, wholeTier: 'estimated' }
+  ];
+  const external = [{ t: base, watts: 190 }, { t: base + 1000, watts: 190 }];
+  const r = analytics.calibrate(samples, external);
+  assert.strictEqual(r.valid, 2, JSON.stringify(r));
+  assert.strictEqual(r.reason, 'insufficient-pairs');
+  assert.strictEqual(r.meanDeltaW, null);
+});
+
+test('calibrate: malformed items are skipped without throwing', () => {
+  assert.doesNotThrow(() => analytics.calibrate(null, null));
+  const r = analytics.calibrate(
+    [null, { wholeTier: 'estimated' }, { t: 1000, whole: 200, wholeTier: 'estimated' }],
+    [null, { t: 1000 }, { t: 1000, watts: 190 }]
+  );
+  assert.strictEqual(r.valid, 1, JSON.stringify(r));
+  assert.strictEqual(r.reason, 'insufficient-pairs');
 });
 
 console.log('\nANALYTICS PASS ' + pass + ' / FAIL ' + fail);
