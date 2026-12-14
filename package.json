@@ -1,6 +1,6 @@
 {
   "name": "wattviz",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "WattViz - whole-machine power monitor and performance-release diagnostics",
   "main": "main.js",
   "author": "WattViz",
@@ -20,6 +20,7 @@
       "collector.js",
       "stress-manager.js",
       "analytics.js",
+      "history-store.js",
       "renderer/**/*",
       "icon.png"
     ],
