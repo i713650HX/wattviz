@@ -72,6 +72,26 @@ if ($cpuTempC -le 0) {
     }
 }
 
+# --- CPU package power (firmware sensor via LHM/OHM WMI bridge) ----------
+# LibreHardwareMonitor / OpenHardwareMonitor expose CPU package power sensors
+# that they read from RAPL/MSR. This is a REAL firmware watt reading. When no
+# such tool runs, leave it empty and the collector keeps its CPU model.
+$cpuPkgW = 0.0
+$cpuPkgSrc = ''
+foreach ($ns in @('root\LibreHardwareMonitor', 'root\OpenHardwareMonitor')) {
+    if ($cpuPkgW -gt 0) { break }
+    $pwSensors = Get-CimInstance -Namespace $ns -ClassName Sensor -ErrorAction SilentlyContinue
+    if ($pwSensors) {
+        $pwBest = $pwSensors | Where-Object {
+            $_.SensorType -eq 'Power' -and $_.Name -match 'CPU Package|CPU Total|Processor Power|Package Power' -and (Get-Num $_.Value) -gt 0
+        } | Select-Object -First 1
+        if ($pwBest) {
+            $cpuPkgW = [math]::Round((Get-Num $pwBest.Value), 1)
+            $cpuPkgSrc = if ($ns -match 'Libre') { 'LibreHardwareMonitor/RAPL' } else { 'OpenHardwareMonitor/RAPL' }
+        }
+    }
+}
+
 # --- Battery / AC --------------------------------------------------------
 $bwmi = Get-CimInstance -Namespace root\wmi -ClassName BatteryStatus | Select-Object -First 1
 $batt = Get-CimInstance Win32_Battery | Select-Object -First 1
@@ -148,6 +168,8 @@ $out = [ordered]@{
     cpu_load      = $cpuLoad
     cpu_temp_c    = $cpuTempC
     cpu_temp_src  = $cpuTempSource
+    cpu_pkg_w     = $cpuPkgW
+    cpu_pkg_src   = $cpuPkgSrc
     ac_online     = $acOnline
     charging      = $charging
     discharging   = $discharging
