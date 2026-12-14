@@ -150,6 +150,7 @@ body {
   background: var(--chip); color: var(--ink-2);
 }
 .tier-badge.exact { background: var(--green-soft); color: var(--text-green); }
+.tier-badge.estimated { background: var(--orange-soft, rgba(255,159,10,.16)); color: var(--orange, #ff9f0a); }
 .tier-badge.unknown, .tier-badge.unavailable { background: var(--chip); color: var(--ink-3); }
 .hero-value { font-size: 62px; font-weight: 680; letter-spacing: -2px; line-height: 1.1; margin: 6px 0 4px; font-variant-numeric: tabular-nums; }
 .hero-value.range { font-size: 44px; letter-spacing: -1px; }
@@ -444,3 +445,44 @@ body {
   .hw-grid { grid-template-columns: repeat(2, 1fr); }
   .score-parts { gap: 6px; }
 }
+
+/* ---- Long-term measured history ---- */
+.hist-bars { display: flex; flex-direction: column; gap: 9px; }
+.hist-row { display: flex; align-items: center; gap: 12px; }
+.hist-label { width: 52px; flex: 0 0 52px; font-size: 12px; color: var(--ink-3); font-variant-numeric: tabular-nums; }
+.hist-track { flex: 1; height: 14px; background: var(--bg); border-radius: 7px; overflow: hidden; }
+.hist-fill { height: 100%; border-radius: 7px; background: linear-gradient(90deg, var(--accent), var(--accent-hover, var(--accent))); opacity: .85; }
+.hist-val { width: 92px; flex: 0 0 92px; text-align: right; font-size: 12px; color: var(--ink-2); font-variant-numeric: tabular-nums; }
+.attr-box { font-size: 13px; color: var(--ink-2); }
+.attr-row { display: flex; align-items: center; gap: 12px; padding: 7px 0; border-bottom: 1px solid var(--border, var(--bg)); }
+.attr-row > span:first-child { width: 130px; flex: 0 0 130px; }
+.attr-detail { color: var(--ink-3); font-size: 12px; margin-left: auto; font-variant-numeric: tabular-nums; }
+.attr-foot { margin-top: 12px; font-size: 12px; color: var(--ink-3); line-height: 1.6; }
+
+/* ---- Added features: cost / sources / wake / process / calibration / api ---- */
+.text-input { width: 100%; padding: 8px 10px; border: 1px solid var(--border, #e3e5e9); border-radius: 8px; background: var(--bg, #fff); color: var(--ink, #1d1d1f); font-size: 13px; outline: none; }
+.text-input:focus { border-color: var(--accent); }
+.cost-value { font-size: 22px; font-weight: 620; color: var(--accent); font-variant-numeric: tabular-nums; }
+.cost-value small { font-size: 12px; font-weight: 500; color: var(--ink-3); }
+.hidden-file { display: none; }
+code { background: var(--chip, #f0f1f4); padding: 1px 5px; border-radius: 5px; font-size: 11px; font-family: Consolas, Menlo, monospace; }
+.source-box, .wake-box, .proc-box, .cal-box { font-size: 12px; color: var(--ink-2); line-height: 1.7; }
+.src-row { display: flex; align-items: flex-start; gap: 10px; padding: 6px 0; border-bottom: 1px solid var(--border, var(--bg)); }
+.src-name { width: 128px; flex: 0 0 128px; color: var(--ink); font-weight: 550; }
+.src-val { flex: 1; font-variant-numeric: tabular-nums; }
+.src-tier { font-size: 10px; padding: 1px 6px; border-radius: 6px; white-space: nowrap; }
+.src-tier.measured { background: var(--green-soft); color: var(--text-green, var(--green)); }
+.src-tier.estimate { background: var(--orange-soft); color: var(--orange); }
+.src-tier.firmware { background: var(--accent-soft); color: var(--accent); }
+.wake-line { padding: 3px 0; }
+.wake-empty { color: var(--ink-3); }
+.proc-row { display: flex; align-items: center; gap: 10px; padding: 4px 0; }
+.proc-name { width: 170px; flex: 0 0 170px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.proc-track { flex: 1; height: 10px; background: var(--bg); border-radius: 5px; overflow: hidden; }
+.proc-fill { height: 100%; background: var(--purple); border-radius: 5px; }
+.proc-w { width: 66px; flex: 0 0 66px; text-align: right; font-variant-numeric: tabular-nums; }
+.cal-stat { display: flex; gap: 18px; flex-wrap: wrap; padding: 8px 0; }
+.cal-stat div { font-variant-numeric: tabular-nums; }
+.cal-stat b { color: var(--ink); font-size: 15px; }
+.cal-note { color: var(--ink-3); }
+.tier-pill { font-size: 10px; padding: 1px 6px; border-radius: 6px; background: var(--orange-soft); color: var(--orange); }
