@@ -82,7 +82,8 @@ function renderStressSample(s) {
   $('sGpuClock').textContent = fmt(s.gpuClock, 0);
   $('sCpuLoad').textContent = fmt(s.cpuLoad, 0);
   $('sWhole').textContent = s.whole != null ? fmt(s.whole, 0) : '--';
-  $('sWholeTier').textContent = s.wholeTier === 'exact' ? '实测' : '无实测';
+  $('sWholeTier').textContent = s.wholeTier === 'exact' ? '实测'
+    : s.wholeTier === 'estimated' ? '估算' : '无实测';
   $('stressClock').textContent = fmt(s.t, 0) + 's';
   const pct = stressDuration > 0 ? Math.min(100, (s.t / stressDuration) * 100) : 0;
   $('stressBar').style.width = pct.toFixed(1) + '%';
@@ -100,12 +101,17 @@ function renderReport(r) {
   $('rGpuSteady').textContent = fmt(r.power.gpuSteady, 1);
   $('rGpuPeak').textContent = fmt(r.power.gpuPeak, 1);
   const p = r.power;
-  if (p.wholeSteady != null) {
+  if (p.wholeSteady != null && p.wholeTier === 'estimated') {
+    const lo = p.wholeLow != null ? fmt(p.wholeLow, 0) : '?';
+    const hi = p.wholeHigh != null ? fmt(p.wholeHigh, 0) : '?';
+    $('rWholeSteady').textContent = lo + '–' + hi;
+    $('rWholeNote').textContent = '组合估算值（GPU 实测 + CPU/平台模型），非电池计实测 · 峰值 ' + fmt(p.wholePeak, 0) + ' W';
+  } else if (p.wholeSteady != null) {
     $('rWholeSteady').textContent = fmt(p.wholeSteady, 0);
     $('rWholeNote').textContent = '峰值 ' + fmt(p.wholePeak, 0) + ' W · 电池计实测';
   } else {
     $('rWholeSteady').textContent = '--';
-    $('rWholeNote').textContent = '插电无整机功率传感器；拔电测试可读取电池计真实功耗';
+    $('rWholeNote').textContent = '无可用整机数据';
   }
   $('rTempPeak').textContent = fmt(r.thermal.peak, 0);
   $('rTempSteady').textContent = fmt(r.thermal.steady, 0);
@@ -146,9 +152,14 @@ async function startStress() {
   const mode = {
     dgpu: $('optDgpu').checked,
     igpu: $('optIgpu').checked,
-    cpu: $('optCpu').checked
+    cpu: $('optCpu').checked,
+    fpu: $('optFpu') ? $('optFpu').checked : false,
+    mem: $('optMem') ? $('optMem').checked : false,
+    cache: $('optCache') ? $('optCache').checked : false
   };
-  if (!mode.dgpu && !mode.igpu && !mode.cpu) { toast('请至少选择一项负载'); return; }
+  if (!mode.dgpu && !mode.igpu && !mode.cpu && !mode.fpu && !mode.mem && !mode.cache) {
+    toast('请至少选择一项负载'); return;
+  }
   savePref({ loads: mode });
   if (mode.dgpu) {
     const ready = await PS.stressWorkerReady();
@@ -180,6 +191,9 @@ function exportReport() {
     ['mode_dgpu', r.mode.dgpu ? 1 : 0, ''],
     ['mode_igpu', r.mode.igpu ? 1 : 0, ''],
     ['mode_cpu', r.mode.cpu ? 1 : 0, ''],
+    ['mode_fpu', r.mode.fpu ? 1 : 0, ''],
+    ['mode_mem', r.mode.mem ? 1 : 0, ''],
+    ['mode_cache', r.mode.cache ? 1 : 0, ''],
     ['gpu_power_steady', r.power.gpuSteady, 'W'],
     ['gpu_power_peak', r.power.gpuPeak, 'W'],
     ['gpu_temp_peak', r.thermal.peak, 'C'],
@@ -191,18 +205,23 @@ function exportReport() {
     ['gpu_clock_peak', r.clock.peak, 'MHz'],
     ['gpu_clock_steady', r.clock.steady, 'MHz'],
     ['gpu_clock_drop', r.clock.dropPct, '%'],
-    ['whole_steady_measured', r.power.wholeSteady == null ? '' : r.power.wholeSteady, 'W'],
-    ['whole_peak_measured', r.power.wholePeak == null ? '' : r.power.wholePeak, 'W'],
+    ['whole_steady', r.power.wholeSteady == null ? '' : r.power.wholeSteady, 'W'],
+    ['whole_peak', r.power.wholePeak == null ? '' : r.power.wholePeak, 'W'],
+    ['whole_low', r.power.wholeLow == null ? '' : r.power.wholeLow, 'W'],
+    ['whole_high', r.power.wholeHigh == null ? '' : r.power.wholeHigh, 'W'],
     ['whole_source_tier', r.power.wholeTier || '', ''],
     ['score', r.score ? r.score.score : '', '/100'],
-    ['energy_wh_measured', r.energy ? r.energy.wh : '', 'Wh'],
+    ['energy_wh', r.energy ? r.energy.wh : '', 'Wh'],
+    ['energy_wh_exact', r.energy ? (r.energy.whExact || 0) : '', 'Wh'],
+    ['energy_wh_estimated', r.energy ? (r.energy.whEstimated || 0) : '', 'Wh'],
     ['temp_ceiling', r.tempCeiling || '', 'C'],
     ['verdict', r.verdict, '']
   ];
   // Raw samples
-  rows.push([], ['t_s', 'gpu_W', 'gpu_temp_C', 'gpu_util_pct', 'gpu_clock_MHz', 'cpu_load_pct', 'cpu_temp_C', 'cpu_temp_source', 'whole_W_measured', 'whole_tier']);
+  rows.push([], ['t_s', 'gpu_W', 'gpu_temp_C', 'gpu_util_pct', 'gpu_clock_MHz', 'cpu_load_pct', 'cpu_temp_C', 'cpu_temp_source', 'whole_W', 'whole_low_W', 'whole_high_W', 'whole_tier']);
   stressSamples.forEach((s) => rows.push([s.t, s.gpuW, s.gpuTemp, s.gpuUtil, s.gpuClock, s.cpuLoad,
-    s.cpuTempSrc ? s.cpuTemp : '', s.cpuTempSrc || '', s.whole == null ? '' : s.whole, s.wholeTier]));
+    s.cpuTempSrc ? s.cpuTemp : '', s.cpuTempSrc || '', s.whole == null ? '' : s.whole,
+    s.wholeLow == null ? '' : s.wholeLow, s.wholeHigh == null ? '' : s.wholeHigh, s.wholeTier]));
   // Reuse csvRow from app.js when present (CSV formula-injection guard).
   const serialize = typeof csvRow === 'function' ? csvRow : (row) => row.map((c) => {
     const v = String(c == null ? '' : c);
@@ -229,8 +248,9 @@ function initStress() {
     stressTemp = Number(prefs.temp);
   }
   if (prefs.loads && typeof prefs.loads === 'object') {
-    ['dgpu', 'igpu', 'cpu'].forEach((k) => {
-      if (typeof prefs.loads[k] === 'boolean') $('opt' + k[0].toUpperCase() + k.slice(1)).checked = prefs.loads[k];
+    ['dgpu', 'igpu', 'cpu', 'fpu', 'mem', 'cache'].forEach((k) => {
+      const el = $('opt' + k[0].toUpperCase() + k.slice(1));
+      if (el && typeof prefs.loads[k] === 'boolean') el.checked = prefs.loads[k];
     });
   }
   setSeg('durSeg', stressDuration);
@@ -241,11 +261,13 @@ function initStress() {
     tab.addEventListener('click', () => {
       document.querySelectorAll('.view-tab').forEach((t) => t.classList.toggle('active', t === tab));
       const v = tab.dataset.view;
-      ['monitor', 'stress', 'compare'].forEach((name) => {
-        $('view-' + name).classList.toggle('hide', v !== name);
+      ['monitor', 'stress', 'compare', 'history'].forEach((name) => {
+        const el = $('view-' + name);
+        if (el) el.classList.toggle('hide', v !== name);
       });
       if (v === 'stress') setTimeout(stressCanvas, 60);
       if (v === 'compare' && typeof loadReports === 'function') loadReports();
+      if (v === 'history' && typeof loadHistoryView === 'function') loadHistoryView();
     });
   });
   document.querySelectorAll('#durSeg button').forEach((b) => b.addEventListener('click', () => {
