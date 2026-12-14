@@ -20,6 +20,7 @@
     </div>
     <div class="tb-right">
       <button id="btnTheme" class="tb-btn" title="切换深色/浅色主题">☾</button>
+      <button id="btnMini" class="tb-btn" title="迷你置顶窗（关窗后台仍记录）">▣</button>
       <button id="btnPause" class="tb-btn" title="暂停采样">⏸</button>
       <button id="btnReload" class="tb-btn" title="立即刷新">⟳</button>
       <button id="btnMin" class="tb-btn" title="最小化">−</button>
@@ -33,6 +34,7 @@
     <button class="view-tab active" data-view="monitor">实时监测</button>
     <button class="view-tab" data-view="stress">满载功耗测试 <span class="tab-badge">BETA</span></button>
     <button class="view-tab" data-view="compare">历史对比</button>
+    <button class="view-tab" data-view="history">能耗历史</button>
   </nav>
 
   <main class="scroll" id="view-monitor">
@@ -131,6 +133,68 @@
       <div id="batteryBox" class="battery-box">正在读取电池报告…</div>
     </section>
 
+    <!-- Cost & runtime (derived from measured Wh) -->
+    <section class="panel">
+      <div class="panel-head"><div class="panel-title">电费与续航 <span class="panel-sub">基于实测 Wh · 估算部分已标注</span></div></div>
+      <div class="param-row">
+        <div class="param-item">
+          <label>电价 <span class="param-hint">元 / 度(kWh)</span></label>
+          <input id="priceInput" class="text-input" type="number" min="0" max="100" step="0.01" value="0.6" placeholder="0.6">
+        </div>
+        <div class="param-item">
+          <label>本次会话电费 <span class="param-hint">估算</span></label>
+          <div class="cost-value"><span id="costValue">--</span><small> 元</small></div>
+        </div>
+      </div>
+      <div class="hist-hint" id="costHint">电费 = 会话能耗(kWh) × 电价。能耗含实测与估算两部分，详见上方能耗标注。续航按剩余电量 ÷ 实时放电功率估算，负载变化会有偏差。</div>
+    </section>
+
+    <!-- Source transparency + copy diagnostics -->
+    <section class="panel">
+      <div class="panel-head">
+        <div class="panel-title">数据来源 <span class="panel-sub">逐项可追溯</span></div>
+        <button id="btnCopyDiag" class="ghost-btn">复制诊断</button>
+      </div>
+      <div id="sourceBox" class="source-box">正在汇总数据来源…</div>
+    </section>
+
+    <!-- Wake source diagnostics -->
+    <section class="panel">
+      <div class="panel-head">
+        <div class="panel-title">唤醒源诊断 <span class="panel-sub">powercfg 系统实测</span></div>
+        <button id="btnWakeRefresh" class="ghost-btn">重新读取</button>
+      </div>
+      <div id="wakeBox" class="wake-box">点击「重新读取」分析是什么唤醒了电脑。</div>
+    </section>
+
+    <!-- Per-process power attribution -->
+    <section class="panel">
+      <div class="panel-head">
+        <div class="panel-title">进程耗电分摊 <span class="panel-sub">按 CPU 时间占比 · 估算</span></div>
+        <button id="btnProcRefresh" class="ghost-btn">刷新</button>
+      </div>
+      <div id="procBox" class="proc-box">点击「刷新」查看哪些进程占用最多 CPU（功耗按占比分摊，非独立实测）。</div>
+    </section>
+
+    <!-- External power meter calibration -->
+    <section class="panel">
+      <div class="panel-head">
+        <div class="panel-title">功率计校准 <span class="panel-sub">导入墙插功率计 CSV 对照估算档</span></div>
+        <button id="btnCalPick" class="ghost-btn">选择 CSV</button>
+      </div>
+      <div class="hist-hint">格式：两列 <code>时间戳,瓦数</code>（时间戳支持 ISO 或毫秒）。导入后与最近 4 分钟的「估算档」采样按时间就近对齐，给出偏差统计。仅对照估算值，电池计实测读数口径不同、不参与。<input id="calFile" type="file" accept=".csv,text/csv" class="hidden-file"></div>
+      <div id="calBox" class="cal-box">尚未导入功率计数据。</div>
+    </section>
+
+    <!-- Local read-only API -->
+    <section class="panel">
+      <div class="panel-head">
+        <div class="panel-title">本地数据接口 <span class="panel-sub">仅 127.0.0.1 · 只读 · 默认关闭</span></div>
+        <button id="btnLocalApi" class="ghost-btn">启动</button>
+      </div>
+      <div class="hist-hint" id="apiHint">开启后可用脚本读取 <code>http://127.0.0.1:18760/api/snapshot</code> 获取当前功耗 JSON（另含 /api/history、/api/health）。仅监听本机，不上传、不写文件、无任何界面。</div>
+    </section>
+
     <!-- Alert thresholds -->
     <section class="panel">
       <div class="panel-head"><div class="panel-title">告警阈值 <span class="panel-sub">超过时在顶部提示</span></div></div>
@@ -161,7 +225,7 @@
 
     <!-- Footer -->
     <footer class="footer">
-      <div>数据只来自本机硬件实测，不上传任何信息。整机功耗仅在拔电时由电池计量真实读取；插电时本机无整机功率传感器，显示「无实测数据」。</div>
+      <div>数据只来自本机硬件，不上传任何信息。整机功耗优先用电池计实测（拔电时）；插电时本机无整机功率传感器，自动切换为估算值并明确标注「估算」，不与实测混淆。</div>
       <div class="footer-sub">散热与性能释放建议仅供参考，改电压/功率前请确认硬件支持。</div>
     </footer>
   </main>
@@ -202,8 +266,29 @@
         <label class="load-opt" id="optCpuWrap">
           <input type="checkbox" id="optCpu" checked>
           <div class="load-opt-body">
-            <div class="load-opt-name">▤ CPU 全核 <span class="load-tag alt">多线程</span></div>
+            <div class="load-opt-name">▤ CPU 全核 <span class="load-tag alt">整数</span></div>
             <div class="load-opt-desc">每个逻辑核心跑满整数运算，测 CPU 侧功耗释放</div>
+          </div>
+        </label>
+        <label class="load-opt" id="optFpuWrap">
+          <input type="checkbox" id="optFpu">
+          <div class="load-opt-body">
+            <div class="load-opt-name">∿ FPU 浮点 <span class="load-tag alt">浮点管线</span></div>
+            <div class="load-opt-desc">浮点密集运算压满 FPU 管线，与整数负载对比功耗差异</div>
+          </div>
+        </label>
+        <label class="load-opt" id="optMemWrap">
+          <input type="checkbox" id="optMem">
+          <div class="load-opt-body">
+            <div class="load-opt-name">▦ 内存带宽 <span class="load-tag alt">随机访问</span></div>
+            <div class="load-opt-desc">大缓冲随机步进读写，制造内存带宽/延迟压力（内存占用会上升）</div>
+          </div>
+        </label>
+        <label class="load-opt" id="optCacheWrap">
+          <input type="checkbox" id="optCache">
+          <div class="load-opt-body">
+            <div class="load-opt-name">◫ 缓存压力 <span class="load-tag alt">L1/L2</span></div>
+            <div class="load-opt-desc">小工作集高频读写，压满 CPU 缓存层，与内存负载形成对比</div>
           </div>
         </label>
       </div>
@@ -312,6 +397,38 @@
     </section>
   </main>
 
+  <main class="scroll hide" id="view-history">
+    <section class="hero">
+      <div class="hero-main">
+        <div class="hero-label">能耗记录 <span class="tier-badge exact">实测优先 · 缺失则估算</span></div>
+        <div class="hero-value"><span id="histTodayWh">--</span><span class="hero-unit">Wh</span></div>
+        <div class="hero-source" id="histSource">今日累计（实测优先；无传感器时按估算累计并标注）</div>
+      </div>
+      <div class="hero-side">
+        <div class="hero-note" id="histNote">关闭窗口后仍在后台记录，历史不留空洞。</div>
+        <div class="hero-energy">功耗变化 <b id="histDelta">--</b></div>
+      </div>
+    </section>
+
+    <section class="panel">
+      <div class="panel-head">
+        <div class="panel-title">每日 / 每月能耗 <span class="panel-sub" id="histRange">最近 30 天</span></div>
+        <div class="seg" id="histSeg">
+          <button data-v="day" class="on">按天</button>
+          <button data-v="month">按月</button>
+        </div>
+      </div>
+      <div id="histBars" class="hist-bars">暂无记录，运行一会儿再回来看。</div>
+    </section>
+
+    <section class="panel">
+      <div class="panel-head">
+        <div class="panel-title">最近一次功耗变化 <span class="panel-sub">实测/估算分量对比</span></div>
+      </div>
+      <div id="histAttribution" class="attr-box">采样中…</div>
+    </section>
+  </main>
+
   <!-- toast -->
   <div id="toast" class="toast"></div>
 
@@ -319,5 +436,6 @@
   <script src="app.js"></script>
   <script src="stress-ui.js"></script>
   <script src="compare-ui.js"></script>
+  <script src="history-ui.js"></script>
 </body>
 </html>
