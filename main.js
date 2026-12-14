@@ -3,20 +3,62 @@
 // Main process: sampling loop, IPC bridge, diagnosis engine.
 // All log text is ASCII-only on purpose (Windows console safe).
 
-const { app, BrowserWindow, ipcMain, shell, dialog } = require('electron');
+const { app, BrowserWindow, ipcMain, shell, dialog, Tray, Menu, nativeImage } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const collector = require('./collector');
 const analytics = require('./analytics');
+const historyStore = require('./history-store');
 const { StressManager } = require('./stress-manager');
 
 let win = null;
 let igpuWin = null;
+let miniWin = null;
+let tray = null;
 let timer = null;
 let sampling = false;
 let inFlight = false;
+let appQuitting = false;
 const HISTORY_MAX = 180; // 180 samples; at 1.5s interval ~= 4.5 min
 const history = [];
+
+// ---- Long-term measured history (hourly buckets on disk) -----------------
+// Raw live samples are kept only in memory (~4.5 min) for the chart; every
+// successful tick also feeds the durable hourly store so closing the window
+// never leaves a hole in the record. Persisted outside app.asar, survives update.
+const LONGTERM_MAX_SAMPLES = 600; // rolling raw buffer used to rebuild buckets
+const longTermRaw = [];
+let longTermHourly = [];
+let lastFlushAt = 0;
+const FLUSH_INTERVAL = 15000; // persist at most every 15 s
+
+function longTermPath() { return path.join(app.getPath('userData'), 'history.json'); }
+
+function loadLongTerm() {
+  try {
+    if (fs.existsSync(longTermPath())) {
+      longTermHourly = historyStore.deserialize(fs.readFileSync(longTermPath(), 'utf8'));
+    }
+  } catch (_) { longTermHourly = []; }
+}
+
+function flushLongTerm(force) {
+  const now = Date.now();
+  if (!force && now - lastFlushAt < FLUSH_INTERVAL) return;
+  if (!longTermRaw.length) return;
+  try {
+    longTermHourly = historyStore.mergeStore(longTermHourly, longTermRaw);
+    fs.mkdirSync(path.dirname(longTermPath()), { recursive: true });
+    fs.writeFileSync(longTermPath(), historyStore.serialize(longTermHourly));
+    lastFlushAt = now;
+  } catch (e) { log('flush history failed:', e && e.message); }
+}
+
+function recordLongTerm(rec) {
+  longTermRaw.push(Object.assign({}, rec));
+  if (longTermRaw.length > LONGTERM_MAX_SAMPLES) longTermRaw.shift();
+  flushLongTerm(false);
+}
 
 // Resolve the compiled CUDA worker (extraResources, outside asar so it can run).
 function cudaWorkerPath() {
@@ -96,7 +138,103 @@ function createWindow() {
     }
   });
   win.loadFile(path.join(__dirname, 'renderer', 'index.html'));
+  // Closing the window hides to tray instead of quitting, so background
+  // recording never leaves a hole in the history (same as PCWattVault).
+  win.on('close', (e) => {
+    if (appQuitting) return; // real quit goes through tray -> app.quit()
+    e.preventDefault();
+    if (win) win.hide();
+  });
   win.on('closed', () => { win = null; });
+}
+
+// ---- System tray: live watt title + background recording -----------------
+function trayIcon() {
+  try {
+    const img = nativeImage.createFromPath(path.join(__dirname, 'icon.png'));
+    return img.isEmpty() ? nativeImage.createEmpty() : img.resize({ width: 16, height: 16 });
+  } catch (_) { return nativeImage.createEmpty(); }
+}
+
+function buildTrayMenu() {
+  return Menu.buildFromTemplate([
+    { label: 'Show WattViz', click: () => showMainWindow() },
+    { label: 'Mini window', click: () => toggleMiniWindow() },
+    { type: 'separator' },
+    { label: 'Pause / resume recording', click: () => {
+      if (timer) stopSampling(); else startSampling();
+      updateTray();
+    } },
+    { label: sampling ? 'Recording: ON' : 'Recording: PAUSED', enabled: false },
+    { type: 'separator' },
+    { label: 'Quit (stop recording)', click: () => { appQuitting = true; app.quit(); } }
+  ]);
+}
+
+function updateTray() {
+  if (!tray) return;
+  // Title shows the last whole-system watt: exact readings plain, estimates
+  // prefixed with '~' so they are never mistaken for a measurement.
+  const last = history[history.length - 1];
+  let title = 'WattViz';
+  if (last) {
+    if (last.wholeTier === 'exact' && Number.isFinite(last.whole) && last.whole > 0) {
+      title = 'W ' + last.whole.toFixed(0);
+    } else if (last.wholeTier === 'estimated' && Number.isFinite(last.whole) && last.whole > 0) {
+      title = '~W ' + last.whole.toFixed(0);
+    } else if (Number.isFinite(last.gpuW) && last.gpuW > 0) {
+      title = 'GPU ' + last.gpuW.toFixed(0) + 'W';
+    }
+  }
+  try { tray.setTitle(title); } catch (_) {}
+  try { tray.setToolTip('WattViz - ' + (sampling ? 'recording' : 'paused')); } catch (_) {}
+  try { tray.setContextMenu(buildTrayMenu()); } catch (_) {}
+}
+
+function createTray() {
+  try {
+    tray = new Tray(trayIcon());
+    tray.on('click', () => showMainWindow());
+    tray.on('double-click', () => toggleMiniWindow());
+    updateTray();
+    log('tray created');
+  } catch (e) { log('tray failed:', e && e.message); }
+}
+
+function showMainWindow() {
+  if (win && !win.isDestroyed()) {
+    win.show();
+    if (win.isMinimized()) win.restore();
+    win.focus();
+  } else {
+    createWindow();
+  }
+}
+
+// ---- Always-on-top mini window -------------------------------------------
+function toggleMiniWindow() {
+  if (miniWin && !miniWin.isDestroyed()) {
+    try { miniWin.close(); } catch (_) {}
+    miniWin = null;
+    return;
+  }
+  miniWin = new BrowserWindow({
+    width: 210, height: 96, frame: false, alwaysOnTop: true, resizable: false,
+    skipTaskbar: true, transparent: true, backgroundColor: '#00000000',
+    icon: path.join(__dirname, 'icon.png'),
+    webPreferences: { contextIsolation: true, nodeIntegration: false,
+      preload: path.join(__dirname, 'preload.js') }
+  });
+  miniWin.on('closed', () => { miniWin = null; });
+  miniWin.loadFile(path.join(__dirname, 'renderer', 'mini.html')).catch((e) => {
+    log('mini window failed:', e && e.message);
+  });
+}
+
+function pushMiniSample(rec) {
+  if (miniWin && !miniWin.isDestroyed()) {
+    try { miniWin.webContents.send('mini-sample', rec); } catch (_) {}
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -104,9 +242,9 @@ function createWindow() {
 // ---------------------------------------------------------------------------
 // Data confidence tiers:
 //   exact       - read directly from hardware/firmware (real reading)
-//   unavailable - no honest sensor available; never fabricate a number
-// Legacy 'estimated' rows may still exist in old archives but are never
-// generated or trusted by the current code.
+//   estimated   - component-sum estimate (GPU measured + CPU/platform model),
+//                 always labelled as an estimate in the UI
+//   unavailable - no sensor and no basis for an estimate
 function diagnose(d) {
   const items = [];
   const sys = safeSys(d);
@@ -115,7 +253,7 @@ function diagnose(d) {
   const batt = sys.batt_present === true;
   const pct = Number(sys.batt_pct) || 0;
 
-  // Whole-machine power: real battery-gauge reading only. No estimate on AC.
+  // Whole-machine power: exact battery gauge first, else labelled estimate.
   const whole = collector.wholePower(sys, gpu);
 
   // --- GPU power ceiling headroom -----------------------------------------
@@ -164,10 +302,18 @@ function diagnose(d) {
     if (pct <= 15) items.push({ level: 'warn', title: 'Low battery', detail: `${pct.toFixed(0)}% remaining - performance may be throttled to protect the cell.` });
   } else if (ac && batt && sys.charging) {
     items.push({ level: 'info', title: 'On AC, charging',
-      detail: 'Charging power drawn from wall is not exposed as a system wattmeter here.' });
+      detail: 'Charging rate is power into the battery, not system draw. Whole-system value below is an estimate; unplug for an exact reading.' });
   } else if (ac) {
     items.push({ level: 'info', title: 'On AC power',
-      detail: 'Full performance available. Unplug briefly for an exact whole-system watt reading.' });
+      detail: 'Whole-system value is an estimate (GPU measured + CPU/platform model). Unplug briefly for an exact wattmeter reading.' });
+  }
+  if (whole && whole.tier === 'estimated' && whole.breakdown) {
+    const b = whole.breakdown;
+    const cpuLabel = b.cpuMeasured
+      ? `CPU ${b.cpuW.toFixed(0)}W (firmware ${b.cpuSource})`
+      : `CPU ${b.cpuW.toFixed(0)}W (model)`;
+    items.push({ level: b.cpuMeasured ? 'ok' : 'info', title: 'Whole-system value is ESTIMATED',
+      detail: `GPU ${b.gpuW.toFixed(0)}W (measured) + ${cpuLabel} + platform ${b.platformW.toFixed(0)}W ≈ ${whole.value.toFixed(0)}W (range ${whole.low.toFixed(0)}-${whole.high.toFixed(0)}W). Not a full hardware reading.` });
   }
 
   // --- CPU temperature (only with a real sensor) --------------------------
@@ -209,6 +355,14 @@ function publish(d, precomputedDiag) {
     battery: collector.batteryHealthCached(),
     runtimeMin: collector.batteryRuntime(safeSys(d))
   });
+  // Mini window + tray title track the same measured sample.
+  const last = history[history.length - 1];
+  if (last) {
+    pushMiniSample({ whole: last.whole, wholeTier: last.wholeTier,
+      wholeLow: last.wholeLow, wholeHigh: last.wholeHigh,
+      gpuW: last.gpuW, gpuTemp: last.gpuTemp });
+    updateTray();
+  }
 }
 
 async function tick() {
@@ -237,11 +391,23 @@ async function tick() {
     };
     const diag = diagnose(d);
     if (diag.whole && diag.whole.value != null) rec.whole = diag.whole.value;
-    // Carry the data tier so history rows record whether the value was a real
-    // battery-gauge reading or unavailable (no fabricated numbers anywhere).
-    if (diag.whole) rec.wholeTier = diag.whole.tier;
-    history.push(rec);
+    // Carry the tier and the estimate band so every consumer can tell an exact
+    // battery reading from a labelled estimate.
+    if (diag.whole) {
+      rec.wholeTier = diag.whole.tier;
+      rec.wholeLow = diag.whole.low;
+      rec.wholeHigh = diag.whole.high;
+    }
+    // Garbage-sensor guard: drop physically impossible readings before they
+    // reach the chart, CSV or the durable store.
+    const clean = historyStore.sanitizeSample(rec);
+    history.push(clean);
     if (history.length > HISTORY_MAX) history.shift();
+    recordLongTerm(clean);
+    // Power-change attribution using only measured components.
+    if (history.length >= 2) {
+      clean.delta = historyStore.explainDelta(history[history.length - 2], clean);
+    }
     publish(d, diag);
   } catch (e) {
     log('tick error:', e && e.message);
@@ -332,14 +498,100 @@ function listReports() {
 }
 
 // ---------------------------------------------------------------------------
+// Local read-only data API (opt-in, loopback only, no UI, no upload).
+// Exposes the latest measurement as JSON so users can wire WattViz into their
+// own automation. Disabled by default; only listens on 127.0.0.1. Never writes
+// files and never accepts input beyond path selection.
+// ---------------------------------------------------------------------------
+let localApi = null;
+let localApiPort = 0;
+function localSnapshot() {
+  const last = history[history.length - 1] || null;
+  return {
+    app: 'WattViz', ts: Date.now(),
+    whole: last ? { value: last.whole, tier: last.wholeTier || 'unavailable',
+      low: last.wholeLow, high: last.wholeHigh } : null,
+    gpuW: last ? last.gpuW : null, gpuTemp: last ? last.gpuTemp : null,
+    cpuLoad: last ? last.cpuLoad : null, cpuTemp: last ? last.cpuTemp : null,
+    cpuTempSrc: last ? last.cpuTempSrc : null,
+    battPct: last ? last.battPct : null, runtimeMin: last ? last.runtimeMin : null,
+    energy: analytics.integrateEnergy(history, 'ms')
+  };
+}
+async function startLocalApi(port) {
+  if (localApi) return { ok: true, port: localApiPort, msg: 'already running' };
+  const http = require('http');
+  const p = Math.max(1024, Math.min(65535, Number(port) || 18760));
+  const server = http.createServer((req, res) => {
+    res.setHeader('Content-Type', 'application/json; charset=utf-8');
+    res.setHeader('Cache-Control', 'no-store');
+    const pathname = (req.url || '/').split('?')[0];
+    let body;
+    if (pathname === '/api/snapshot') body = localSnapshot();
+    else if (pathname === '/api/history') body = { count: history.length, samples: history.slice(-120) };
+    else if (pathname === '/api/health') body = { ok: true };
+    else { res.statusCode = 404; body = { error: 'not found' }; }
+    try { res.end(JSON.stringify(body)); } catch (_) { res.end('{}'); }
+  });
+  return await new Promise((resolve) => {
+    server.once('error', (e) => resolve({ ok: false, msg: String(e && e.message || e) }));
+    server.listen(p, '127.0.0.1', () => {
+      localApi = server; localApiPort = p;
+      log('local API listening on 127.0.0.1:' + p);
+      resolve({ ok: true, port: p });
+    });
+  });
+}
+function stopLocalApi() {
+  if (localApi) { try { localApi.close(); } catch (_) {} localApi = null; localApiPort = 0; }
+  return { ok: true };
+}
+
+// ---------------------------------------------------------------------------
 // IPC
 // ---------------------------------------------------------------------------
 ipcMain.handle('get-history', () => history.slice());
+ipcMain.handle('local-api-status', () => ({ running: !!localApi, port: localApiPort }));
+ipcMain.handle('local-api-start', (_e, port) => startLocalApi(port));
+ipcMain.handle('local-api-stop', () => stopLocalApi());
+// Long-term measured history: hourly / daily / monthly rollups + attribution.
+ipcMain.handle('get-longterm', () => {
+  flushLongTerm(true);
+  const hours = historyStore.rollup(longTermHourly, 'hour');
+  const days = historyStore.rollup(longTermHourly, 'day');
+  const months = historyStore.rollup(longTermHourly, 'month');
+  return {
+    hours: hours.slice(-48), days: days.slice(-30), months: months.slice(-12),
+    attribution: history.length >= 2
+      ? historyStore.explainDelta(history[history.length - 2], history[history.length - 1])
+      : null
+  };
+});
+ipcMain.handle('mini-toggle', () => { toggleMiniWindow(); return true; });
 ipcMain.handle('get-snapshot', async () => {
   const d = await collector.collectAll();
   return { ...d, diag: diagnose(d), battery: collector.batteryHealthCached() };
 });
 ipcMain.handle('battery-health', async () => collector.batteryHealth(true));
+// Wake-source diagnostics (real powercfg counters, no estimate).
+let wakeCache = null;
+ipcMain.handle('wake-sources', async () => {
+  if (!wakeCache) wakeCache = collector.wakeSources();
+  try { return await wakeCache; } finally { wakeCache = null; }
+});
+// Per-process power attribution. Two snapshots separated by a short window;
+// distribution by CPU time share, explicitly labelled as an estimate. Uses
+// the most recent whole-system watts from the live history.
+let procPrev = null;
+ipcMain.handle('process-share', async (_e, opts) => {
+  const after = await collector.processSnapshot();
+  const last = history[history.length - 1];
+  const w = last && last.wholeTier !== 'unavailable' && Number.isFinite(last.whole)
+    ? last.whole : 0;
+  const result = collector.processShare(procPrev, after, w, opts && opts.topN);
+  procPrev = after;
+  return result;
+});
 ipcMain.handle('report-list', () => listReports());
 ipcMain.handle('report-get', (_e, id) => loadReport(id));
 ipcMain.handle('report-delete', (_e, id) => {
@@ -416,28 +668,38 @@ ipcMain.on('sampling-pause', () => { stopSampling(); log('sampling paused by use
 ipcMain.on('sampling-resume', () => { startSampling(); log('sampling resumed by user'); });
 ipcMain.on('win-min', () => win && win.minimize());
 ipcMain.on('win-max', () => { if (!win) return; win.isMaximized() ? win.unmaximize() : win.maximize(); });
-ipcMain.on('win-close', () => { stopSampling(); stress.stopAll(); setIgpuLoad(false); if (win) win.close(); });
+// Close hides to tray; recording continues in the background on purpose.
+ipcMain.on('win-close', () => { if (win) win.close(); });
 ipcMain.on('open-url', (_e, url) => { if (/^https?:\/\//.test(url)) shell.openExternal(url); });
 
 app.whenReady().then(() => {
+  loadLongTerm();
   createWindow();
+  createTray();
   // Battery health takes a few seconds to generate; warm the cache in the
   // background so the UI can show it without blocking first paint.
   collector.batteryHealth().catch(() => {});
-  app.on('activate', () => { if (BrowserWindow.getAllWindows().length === 0) createWindow(); });
+  app.on('activate', () => { showMainWindow(); });
 });
 
 // Guarantee no orphaned CUDA worker / CPU worker / iGPU window survive any
-// exit path (close button, Alt+F4, crash-driven quit), not just window-all-closed.
+// exit path, and never lose the last few minutes of measured history.
 app.on('before-quit', () => {
+  appQuitting = true;
   stopSampling();
   stress.stopAll();
   setIgpuLoad(false);
+  stopLocalApi();
+  flushLongTerm(true);
 });
 
+// With a tray app, closing the last window must NOT quit - recording continues.
+// Fallback: if the tray failed to create, quitting here avoids a zombie app
+// with neither window nor tray to interact with.
 app.on('window-all-closed', () => {
-  stopSampling();
-  stress.stopAll();
-  setIgpuLoad(false);
-  if (process.platform !== 'darwin') app.quit();
+  if (!tray && process.platform !== 'darwin') {
+    appQuitting = true;
+    flushLongTerm(true);
+    app.quit();
+  }
 });
