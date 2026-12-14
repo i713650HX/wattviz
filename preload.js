@@ -3,7 +3,10 @@ const { contextBridge, ipcRenderer } = require('electron');
 
 contextBridge.exposeInMainWorld('PS', {
   onSample: (fn) => ipcRenderer.on('sample', (_e, d) => fn(d)),
+  onMiniSample: (fn) => ipcRenderer.on('mini-sample', (_e, d) => fn(d)),
   getHistory: () => ipcRenderer.invoke('get-history'),
+  getLongTerm: () => ipcRenderer.invoke('get-longterm'),
+  miniToggle: () => ipcRenderer.invoke('mini-toggle'),
   getSnapshot: () => ipcRenderer.invoke('get-snapshot'),
   getSchemes: () => ipcRenderer.invoke('get-schemes'),
   start: () => ipcRenderer.invoke('start'),
@@ -15,6 +18,11 @@ contextBridge.exposeInMainWorld('PS', {
   isAdmin: () => ipcRenderer.invoke('is-admin'),
   restartAdmin: () => ipcRenderer.invoke('restart-admin'),
   batteryHealth: () => ipcRenderer.invoke('battery-health'),
+  wakeSources: () => ipcRenderer.invoke('wake-sources'),
+  processShare: (opts) => ipcRenderer.invoke('process-share', opts),
+  localApiStatus: () => ipcRenderer.invoke('local-api-status'),
+  localApiStart: (port) => ipcRenderer.invoke('local-api-start', port),
+  localApiStop: () => ipcRenderer.invoke('local-api-stop'),
   reportList: () => ipcRenderer.invoke('report-list'),
   reportGet: (id) => ipcRenderer.invoke('report-get', id),
   reportDelete: (id) => ipcRenderer.invoke('report-delete', id),
