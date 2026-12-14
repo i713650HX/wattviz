@@ -21,7 +21,7 @@ import urllib.parse
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO_NAME = "wattviz"
-VERSION = "1.0.0"
+VERSION = "1.1.0"
 TAG = "v" + VERSION
 INSTALLER = "WattViz Setup " + VERSION + ".exe"          # local build artifact (spaces)
 # GitHub normalizes spaces to dots in release asset names. Use the normalized
@@ -55,26 +55,29 @@ This app is not code-signed (individual developer, no commercial certificate). S
 （本软件未做代码签名（个人开发者，无商业证书）。SmartScreen / 浏览器 / 杀毒软件可能提示「未知发布者」，这是正常的。核对上面的 SHA256——一致即未被篡改。）
 
 ## About this release（关于此版本）
-WattViz reads what the hardware actually exposes and labels everything else honestly:
+WattViz reads what the hardware actually exposes and labels everything else honestly. Every number carries a confidence tier — **exact** (measured), **estimated** (modelled, clearly marked `估算值`), or **unavailable** (`--`). Estimates are never passed off as measurements.
 
-- **Real-time monitoring**: GPU power/temp/clock/utilization via nvidia-smi, CPU load, battery charge/discharge, power plan, live power chart.
-- **Honest whole-system power — measured only, never estimated**: exact from the battery fuel gauge when running on battery; on AC there is no Windows system wattmeter, so the app shows `--` / "no measured data" with an explanation instead of inventing a number or an estimate range.
-- **CPU temperature from real sensors** when available (LibreHardwareMonitor / OpenHardwareMonitor / ACPI / Win32_TemperatureProbe), with the source shown and an honest "no sensor" state otherwise. Thermal auto-stop uses the highest trusted GPU/CPU reading.
-- **Real full-load stress test**: CUDA PTX kernel for the discrete GPU, WebGL shader for the integrated GPU (both GPUs load together on hybrid systems), worker threads for the CPU. Duration + temperature ceiling with auto-stop, live readouts, report and CSV export.
+- **Three-tier whole-system power**: exact from the battery fuel gauge when unplugged; on AC (no Windows system wattmeter) it auto-falls back to a transparent component-sum estimate with a low..high range, labelled everywhere; no basis at all shows `--`.
+- **Real-time monitoring**: GPU power/temp/clock/utilization via nvidia-smi, CPU load & package power from firmware sensors when present, battery charge/discharge, power plan.
+- **CPU temperature from real sensors** when available (LibreHardwareMonitor / OpenHardwareMonitor / ACPI), with source shown and an honest "no sensor" state otherwise.
+- **Real full-load stress test**: CUDA PTX kernel for the discrete GPU, WebGL shader for the integrated GPU (both load together on hybrid systems), plus CPU / FPU / memory / cache worker loads. Duration + temperature ceiling with auto-stop, live readouts, report and CSV export. CPU-side loads share one core budget so the collector never starves.
+- **Background recording & long-term history**: hide to tray and keep sampling; hourly/daily/monthly energy rollups; always-on-top mini window; measured vs estimated energy tracked separately.
+- **Diagnostics**: wake-source report (`powercfg`), per-process power share (labelled as share estimate), cost & runtime derived from session energy, source-transparency badges, and external power-meter CSV calibration.
+- **Local read-only API**: opt-in loopback-only JSON endpoints (`/api/snapshot`, `/api/history`, `/api/health`) — no upload, no telemetry, no external assets.
 - **Themes & persistence**: light/dark themes, saved stress-test settings.
-- **Admin elevation guidance**: one-click restart-as-admin when raising the GPU power limit.
 
-v1.0.0 is the first stable release: all earlier builds were alpha. It removes every estimate from the codebase, adds real CPU-temperature sensing, and hardens stability (see CHANGELOG.md).
+v1.0.0 was the first stable release (all earlier builds were alpha); v1.1.0 adds the competitor-gap features above. Open source under MIT — name and logo reserved.
 
 Full changelog: CHANGELOG.md. Usage guide: 使用说明.md.
 
 ## Features
-- GPU/CPU/battery/power-plan monitoring with NVIDIA driver only
-- Whole-system power: measured battery reading when unplugged; no number on AC (no sensor)
-- CPU temperature with source, when a real sensor exists
-- Triple-load stress test (CUDA dGPU + WebGL iGPU + CPU workers) with thermal auto-stop
-- Exportable per-second CSV with measured-only power columns
-- Dark/light themes, no external assets, no telemetry
+- Three-tier power: exact / clearly-labelled estimate / unavailable — never fake a measurement
+- GPU/CPU/battery/power-plan monitoring, firmware CPU package power when available
+- Six-way stress test (dGPU + iGPU + CPU + FPU + MEM + CACHE) with thermal auto-stop
+- Tray + mini window + long-term measured/estimated energy history
+- Wake sources, process share, cost/runtime, power-meter calibration, local read-only API
+- Exportable per-second CSV with data-tier columns
+- Dark/light themes, no external assets, no telemetry, MIT licensed
 """
 
 
