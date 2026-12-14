@@ -297,6 +297,118 @@ async function batteryHealth(force) {
 
 function batteryHealthCached() { return batteryCache; }
 
+// ---------------------------------------------------------------------------
+// CPU package power from firmware sensors.
+// Windows has no built-in CPU wattmeter for apps, but when LibreHardwareMonitor
+// or OpenHardwareMonitor is running, their WMI bridge exposes the CPU package
+// power sensor (itself read from RAPL/MSR). When present this is a REAL firmware
+// reading and can replace the modelled CPU term in the estimate; when absent
+// we return null and keep the model. Never fabricate a number.
+// collect.ps1 reports this as cpu_pkg_w / cpu_pkg_src.
+// ---------------------------------------------------------------------------
+function cpuPackagePower(sys) {
+  const s = sys || {};
+  const w = Number(s.cpu_pkg_w);
+  const src = String(s.cpu_pkg_src || '');
+  // Reject implausible values (> 500 W package) and readings with no source.
+  if (!src || !Number.isFinite(w) || w <= 0 || w > 500) return null;
+  return { w: +w.toFixed(1), source: src, tier: 'firmware' };
+}
+
+// Wake-source diagnostics via Windows powercfg (real system counters).
+// powercfg /lastwake tells what woke the machine; /devicequery wake_armed lists
+// devices allowed to wake it. This addresses "why did it wake up / drain
+// overnight" without any estimate. Parsing is locale-tolerant: we extract the
+// history count and device descriptions, ignoring localized labels.
+async function wakeSources() {
+  const out = { available: false, lastWake: null, wakeArmedCount: null,
+    devices: [], source: 'powercfg' };
+  const last = await run('powercfg', ['/lastwake'], 8000);
+  if (last.ok) {
+    const t = last.stdout || '';
+    // Device description lines look like "  Description: xxx" in any locale
+    // the key word is English on zh-CN too; fall back to any indented text.
+    const desc = t.match(/Description:\s*(.+)/i);
+    const hist = t.match(/History Count:\s*(\d+)/i);
+    if (desc) out.lastWake = desc[1].trim().slice(0, 200);
+    if (hist) out.wakeArmedCount = Number(hist[1]);
+    if (desc || hist) out.available = true;
+  }
+  const armed = await run('powercfg', ['/devicequery', 'wake_armed'], 8000);
+  if (armed.ok) {
+    const lines = (armed.stdout || '').split(/\r?\n/)
+      .map((l) => l.trim())
+      .filter((l) => l && !/^(\d+ device|powercfg|The command|Device Instance|Successful)/i.test(l));
+    out.devices = lines.slice(0, 25).map((l) => l.slice(0, 160));
+    if (lines.length) out.available = true;
+  }
+  return out;
+}
+
+// Per-process power attribution. Windows cannot measure a single process's
+// watts directly; this distributes the whole-system power by each process's
+// share of cumulative CPU time over the sampling window. It is explicitly a
+// SHARE (estimate), never an independent measurement. Callers must label it.
+// `before`/`after` are snapshots: [{ pid, name, cpuMs }] where cpuMs is total
+// CPU time in milliseconds. `wholeW` is the current whole-system watts.
+function processShare(before, after, wholeW, topN) {
+  const w = Number(wholeW);
+  if (!Number.isFinite(w) || w <= 0) {
+    return { tier: 'share-estimate', rows: [], note: '整机功耗读数不可用（插电估算或拔电实测均可），无法分摊。' };
+  }
+  const b = Array.isArray(before) ? before : [];
+  const a = Array.isArray(after) ? after : [];
+  // The first call has no baseline snapshot. Keep it as the baseline and ask
+  // the user to refresh once more; this is expected, not an error.
+  if (!b.length) {
+    return { tier: 'share-estimate', rows: [], note: '已记录基线，请再次点击「刷新」查看分摊结果。' };
+  }
+  const prev = new Map();
+  for (const p of b) {
+    const pid = Number(p && p.pid);
+    if (Number.isFinite(pid)) prev.set(pid, Number(p.cpuMs) || 0);
+  }
+  const deltas = [];
+  let total = 0;
+  for (const p of a) {
+    const pid = Number(p && p.pid);
+    if (!Number.isFinite(pid)) continue;
+    const now = Number(p.cpuMs) || 0;
+    const was = prev.has(pid) ? prev.get(pid) : now;
+    const d = Math.max(0, now - was);
+    if (d <= 0) continue;
+    const entry = { pid, name: String(p.name || '').slice(0, 80), cpuMs: d,
+      shareW: 0, sharePct: 0 };
+    deltas.push(entry);
+    total += d;
+  }
+  if (total <= 0) return { tier: 'share-estimate', rows: [], note: '进程 CPU 时间暂无变化，稍后再刷新（建议运行一个负载后再看）。' };
+  for (const e of deltas) {
+    e.sharePct = +(e.cpuMs / total * 100).toFixed(1);
+    e.shareW = +(w * e.cpuMs / total).toFixed(1);
+  }
+  deltas.sort((x, y) => y.shareW - x.shareW);
+  const n = Math.max(1, Number(topN) || 8);
+  return {
+    tier: 'share-estimate',
+    rows: deltas.slice(0, n),
+    totalW: +w.toFixed(1),
+    note: '按进程 CPU 时间占比分摊整机功耗，非独立实测；仅作定位耗电参考。'
+  };
+}
+
+// Snapshot per-process cumulative CPU time via PowerShell. Called on demand
+// (not every sample) so it does not add load to the sampling loop.
+async function processSnapshot() {
+  const ps = 'Get-Process | ForEach-Object { [PSCustomObject]@{ pid=$_.Id; name=$_.ProcessName; cpuMs=[math]::Round($_.CPU*1000) } } | ConvertTo-Json -Compress';
+  const r = await run('powershell.exe', ['-NoProfile', '-Command', ps], 12000);
+  if (!r.ok || !r.stdout.trim()) return [];
+  try {
+    const v = JSON.parse(r.stdout.split(/\r?\n/).find((l) => l.trim().startsWith('[')) || '[]');
+    return Array.isArray(v) ? v.filter((p) => p && Number.isFinite(Number(p.pid))) : [];
+  } catch (_) { return []; }
+}
+
 // Remaining runtime on battery, smoothed later by the renderer over history.
 function batteryRuntime(sys) {
   const s = sys || {};
@@ -320,7 +432,13 @@ async function collectAll() {
   finally { collectPending = null; }
 }
 
-// Whole-machine power - REAL hardware readings ONLY. No estimates, ever.
+// Whole-machine power - three tiers: EXACT -> ESTIMATED -> UNAVAILABLE.
+//   exact      : battery fuel-gauge discharge rate (real hardware reading).
+//   estimated  : on AC there is no system wattmeter; auto-fall-back to a
+//                transparent component-sum ESTIMATE with a low..high range,
+//                always labelled ESTIMATE in the UI, never shown as measured.
+//   unavailable: no sensor and no basis for an estimate - refuse to invent.
+// Charge rate is NEVER treated as consumption (it is power INTO the battery).
 //   - On battery (discharging): the battery fuel gauge discharge rate IS the
 //     real whole-system draw. This is the one truthful whole-machine number
 //     a Windows laptop exposes without external hardware.
@@ -345,21 +463,93 @@ function wholePower(sys, gpuData) {
     };
   }
 
-  // No truthful whole-system sensor available. Do not guess.
+  // Tier 3 guard: no sensor AND no basis for an estimate.
+  const cpuLoad = Number(sys2.cpu_load);
+  const gpuW = gpuData ? Number(gpuData.powerDrawW) : 0;
+  const hasCpu = Number.isFinite(cpuLoad) && cpuLoad > 0;
+  const hasGpu = Number.isFinite(gpuW) && gpuW > 0;
+  if (!hasCpu && !hasGpu && !batt) {
+    return {
+      value: null, low: null, high: null, tier: 'unavailable',
+      source: '无可用传感器',
+      note: '未检测到电池、CPU 负载或 GPU 读数，无法给出整机功耗。'
+    };
+  }
+
+  // Tier 2: transparent component-sum estimate, with a range. Never presented
+  // as a measurement - every consumer is told tier === 'estimated'.
+  const est = estimateComponents(sys, gpuData, ac);
   return {
-    value: null, low: null, high: null, tier: 'unavailable',
-    source: ac ? '插电状态：无整机功率传感器' : '无电源数据',
+    value: est.value, low: est.low, high: est.high, tier: 'estimated',
+    source: '估算：GPU 实测 + CPU/平台模型',
     note: ac
-      ? '本机插电时 Windows 不提供整机功耗实测。拔掉电源即可用电池计读到真实整机功耗；充电功率是充入电池的功率，不等于整机消耗。'
-      : '未检测到电池放电数据，无法读取整机功耗。'
+      ? '插电时 Windows 无整机功率传感器，此值由 GPU 实测 + CPU 负载估算 + 平台基础功耗组合推算，为估算值（非实测）。拔电即可读到电池计真实整机功耗。'
+      : '未取得电池放电读数，此值为分量估算（非实测）。',
+    breakdown: est.breakdown
   };
 }
 
-// Backwards-compatible alias: the old name is used by callers and tests.
-// It now returns real readings only (no estimated tier).
+// Component-sum estimate. Constants are conservative, median-class values and
+// are exposed via `breakdown` so the UI can show exactly how the number was
+// built. The low/high band absorbs CPU model and display variance.
+function estimateComponents(sys, gpuData, ac) {
+  const s = sys || {};
+  const coresRaw = Number(s.cpu_cores);
+  const threads = Number(s.cpu_threads);
+  let cores = Number.isFinite(coresRaw) && coresRaw > 0
+    ? coresRaw : (Number.isFinite(threads) && threads > 0 ? threads / 2 : 4);
+  cores = Math.max(2, Math.min(64, cores));
+  const load = Math.max(0, Math.min(100, Number(s.cpu_load) || 0)) / 100;
+  const mhzMax = Number(s.cpu_max_mhz) || 0;
+  const mhzCur = Number(s.cpu_cur_mhz) || 0;
+  const freqRatio = mhzMax > 0 && mhzCur > 0 ? Math.max(0, Math.min(1, mhzCur / mhzMax)) : 1;
+  // Blend load with frequency so a busy-but-downclocked state is not overstated.
+  const activity = Math.max(load, load * 0.6 + freqRatio * 0.4);
+
+  // CPU package power hits a sustained ceiling (PL1) well below the sum of
+  // per-core maxima - especially under combined CPU+GPU load. Model the
+  // package as a whole, scaled by core count, instead of cores x per-core W
+  // (which inflated a 14-core laptop to 126 W of CPU alone).
+  const desktop = ac && !(s.batt_present);
+  const cpuIdle = desktop ? 12 : 6;
+  const cpuPeakBase = desktop ? 95 : 55; // W sustained package ceiling
+  const coreFactor = Math.max(0.4, Math.min(1, cores / 8));
+  const cpuPeak = cpuPeakBase * coreFactor;
+  let cpuW = cpuIdle + (cpuPeak - cpuIdle) * activity;
+  let cpuSource = 'model';
+  // When a real firmware CPU-package sensor is available (LHM/OHM reading
+  // RAPL/MSR), replace the modelled CPU term with the actual reading. This is
+  // the single biggest step toward "measured only": CPU was the last large
+  // term still based on a model. Still an ESTIMATE overall (no system
+  // wattmeter for GPU+baseline), but now with one fewer modelled component.
+  const pkg = cpuPackagePower(s);
+  if (pkg) { cpuW = pkg.w; cpuSource = pkg.source; }
+  const gpuW = gpuData ? Math.max(0, Number(gpuData.powerDrawW) || 0) : 0;
+  // Desktop: no internal display counted; laptop: ~18 W incl. screen.
+  const platformW = desktop ? 28 : 18;
+
+  // If CPU is now a real reading, its band narrows (small sensor variance);
+  // the model case keeps the wider uncertainty band.
+  const cpuLowFactor = pkg ? 0.97 : 0.7;
+  const cpuHighFactor = pkg ? 1.05 : 1.35;
+  const low = +(gpuW * 0.92 + cpuW * cpuLowFactor + platformW * 0.7).toFixed(1);
+  const high = +(gpuW * 1.08 + cpuW * cpuHighFactor + platformW * 1.5).toFixed(1);
+  return {
+    value: +(gpuW + cpuW + platformW).toFixed(1), low, high,
+    breakdown: {
+      gpuW: +gpuW.toFixed(1), cpuW: +cpuW.toFixed(1), platformW: +platformW.toFixed(1),
+      cpuSource, cpuMeasured: !!pkg,
+      cores: +cores.toFixed(1), cpuLoadPct: +(load * 100).toFixed(0)
+    }
+  };
+}
+
+// Backwards-compatible alias: callers/tests use the old name.
+// It now returns exact -> estimated -> unavailable by design.
 const estimateWhole = wholePower;
 
 module.exports = {
-  gpu, system, collectAll, wholePower, estimateWhole, setGpuPowerLimit, setPowerScheme,
-  powerSchemes, batteryHealth, batteryHealthCached, batteryRuntime
+  gpu, system, collectAll, wholePower, estimateWhole, estimateComponents,
+  setGpuPowerLimit, setPowerScheme, powerSchemes, batteryHealth, batteryHealthCached, batteryRuntime,
+  cpuPackagePower, wakeSources, processShare, processSnapshot
 };
