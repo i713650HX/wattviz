@@ -6,6 +6,8 @@
 
 一台 Windows 笔记本/台式机的**整机功耗监测 + 性能释放诊断 + 真实满载压力测试**工具。图形界面，零外部运行时依赖，不联网、不上传、不落盘。
 
+**WattViz** is a Windows desktop app for whole-system power monitoring, performance diagnostics and real full-load stress testing. It measures GPU/CPU/battery power from hardware sensors and clearly labels every reading as measured, estimated or unavailable — estimates are never passed off as measurements. Zero external runtime dependencies, no telemetry.
+
 核心原则：**实测优先；测不到就自动切换为估算，并且始终标注数据等级——实测与估算绝不混淆。**
 
 ## 功能
