@@ -290,9 +290,91 @@ function calibrate(samples, external) {
   };
 }
 
+// QUICK DIAG v1: translate a stress report into one plain-language conclusion.
+// Pure: never mutates the report, never fabricates a sensor reading.
+// Measured vs estimated whole-system power is always labelled explicitly.
+function explainReport(report) {
+  const insufficient = (evidence) => ({
+    cause: 'insufficient',
+    headline: '样本太少，这次测不出瓶颈，建议重跑 3 分钟一键诊断',
+    evidence: evidence || [],
+    advice: ['确保散热口无遮挡，跑满 3 分钟再看结论。'],
+    wholeConfidence: '数据不足'
+  });
+  if (!report || report.error || !report.power || !report.thermal || !report.clock) {
+    return insufficient([]);
+  }
+  const p = report.power, t = report.thermal, c = report.clock;
+  const n = Number(report.samples) || 0;
+  const gpuSteady = Number(p.gpuSteady) || 0;
+  const tempSteady = Number(t.steady) || 0;
+  const ceiling = Number(report.tempCeiling) || 88;
+  const drop = Number(c.dropPct) || 0;
+  if (n < 4 || gpuSteady <= 0) {
+    return insufficient(['有效采样 ' + n + ' 点，GPU 稳态 ' + p.gpuSteady + ' W']);
+  }
+  const f1 = (v) => Number(v).toFixed(1);
+  const wholeLabel = p.wholeTier === 'exact' ? '电池计实测'
+    : p.wholeTier === 'estimated' ? '组合估算（非电池计实测）' : '无整机读数';
+  const wholeText = p.wholeSteady != null
+    ? '整机稳态 ' + (p.wholeTier === 'estimated'
+        ? f1(p.wholeLow) + '-' + f1(p.wholeHigh) : f1(p.wholeSteady)) + ' W（' + wholeLabel + '）'
+    : '整机功耗：' + wholeLabel;
+  const evidence = [
+    'GPU 稳态 ' + f1(gpuSteady) + ' W / 峰值 ' + f1(p.gpuPeak) + ' W',
+    '频率 ' + Math.round(c.peak) + ' -> ' + Math.round(c.steady) + ' MHz（回落 ' + f1(drop) + '%）',
+    'GPU 稳态 ' + f1(tempSteady) + ' C / 峰值 ' + f1(t.peak) + ' C · 上限 ' + ceiling + ' C',
+    wholeText,
+    t.cpuSteady != null ? 'CPU 稳态 ' + f1(t.cpuSteady) + ' C（' + (t.cpuSource || '传感器') + '）' : 'CPU 温度：无传感器',
+    '基于 ' + n + ' 点采样' + (report.dataQuality && report.dataQuality.note ? ' · ' + report.dataQuality.note : '')
+  ];
+  if (report.reason) evidence.push('结束原因：' + report.reason);
+  const wholeConfidence = p.wholeTier === 'exact' ? '实测'
+    : p.wholeTier === 'estimated' ? '估算' : '部分实测';
+
+  let cause, headline, advice;
+  if (tempSteady >= ceiling - 2) {
+    cause = 'temperature';
+    headline = '温度到顶了：GPU 稳态 ' + f1(tempSteady) + ' C，逼近 ' + ceiling + ' C 上限，频率回落 ' + f1(drop) + '%';
+    advice = [
+      '先解决散热：清灰、抬高机身、保证进/出风口不被挡。',
+      '温度没降下来之前，提高功耗墙只会更热、更容易降频。'
+    ];
+  } else if (drop > 12 && tempSteady < ceiling - 8) {
+    cause = 'power';
+    headline = '卡在功率墙：温度只有 ' + f1(tempSteady) + ' C，但频率回落 ' + f1(drop) + '%，GPU 稳态 ' + f1(gpuSteady) + ' W';
+    advice = [
+      '插电并切到高性能电源模式再测一次。',
+      'N 卡若机型与驱动支持，可在 WattViz 里适度提高 GPU 功率上限（需管理员），改前确认散热余量。'
+    ];
+  } else if (drop > 12) {
+    cause = 'mixed';
+    headline = '温度和功率一起压着：' + f1(tempSteady) + ' C、频率回落 ' + f1(drop) + '%';
+    advice = [
+      '先改善散热，再考虑提高功率上限。',
+      '插电 + 高性能电源模式，复测一次看是否改善。'
+    ];
+  } else if (drop > 4) {
+    cause = 'mild';
+    headline = '基本稳，接近上限：频率小幅回落 ' + f1(drop) + '%，温度 ' + f1(tempSteady) + ' C';
+    advice = [
+      '日常创作、本地推理这个状态正常，不必折腾。',
+      '想要更稳可插电 + 高性能电源模式，再跑一次对比。'
+    ];
+  } else {
+    cause = 'stable';
+    headline = '性能释放稳定：频率回落仅 ' + f1(drop) + '%，GPU 稳态 ' + f1(gpuSteady) + ' W，温度 ' + f1(tempSteady) + ' C';
+    advice = [
+      '当前散热和供电都跟得上，无需调参。',
+      '可把这份报告存进历史对比，以后复查是否退化。'
+    ];
+  }
+  return { cause, headline, evidence, advice, wholeConfidence };
+}
+
 const API = {
   integrateEnergy, scoreStress, checkThresholds, batteryRuntimeTrend, compareReports,
-  effectiveTemp, costEstimate, calibrate
+  effectiveTemp, costEstimate, calibrate, explainReport
 };
 if (typeof module !== 'undefined' && module.exports) module.exports = API;
 // Renderer uses the same file via a plain script tag (contextIsolation on).

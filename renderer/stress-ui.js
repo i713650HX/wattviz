@@ -138,12 +138,36 @@ function renderReport(r) {
   if (r.thermal && r.thermal.guard) hint += ' · 温度保护：' + r.thermal.guard;
   if (r.dataQuality && r.dataQuality.note) hint += ' · ' + r.dataQuality.note;
   $('reportHint').textContent = hint;
+
+  // QUICK DIAG v1: plain-language conclusion from measured data.
+  const box = $('diagConclusion');
+  if (box && typeof A.explainReport === 'function') {
+    const d = A.explainReport(r);
+    const tag = $('diagConclTag');
+    tag.textContent = d.cause === 'insufficient' ? '样本不足'
+      : d.cause === 'temperature' ? '温度限制'
+      : d.cause === 'power' ? '功率限制'
+      : d.cause === 'mixed' ? '温度 + 功率'
+      : d.cause === 'mild' ? '接近上限' : '性能释放稳定';
+    tag.className = 'diag-concl-tag ' + d.cause;
+    $('diagConclConf').textContent = '整机数据：' + d.wholeConfidence;
+    $('diagConclLine').textContent = d.headline;
+    $('diagConclEvidence').innerHTML = d.evidence.map((x) =>
+      '<div class="diag-concl-ev">' + esc(x) + '</div>').join('');
+    $('diagConclAdvice').innerHTML = d.advice.map((x) =>
+      '<div class="diag-concl-ad">' + esc(x) + '</div>').join('');
+    box.classList.remove('hide');
+  } else if (box) {
+    box.classList.add('hide');
+  }
 }
 
 function setStressRunning(on) {
   stressRunning = on;
   $('btnStressStart').disabled = on;
   $('btnStressStop').disabled = !on;
+  const qd = $('btnQuickDiag');
+  if (qd) qd.disabled = on;
   document.querySelectorAll('.load-opt input').forEach((i) => { i.disabled = on; });
   document.querySelectorAll('.seg button').forEach((b) => { b.disabled = on; });
 }
@@ -168,6 +192,8 @@ async function startStress() {
   stressSamples = [];
   stressReport = null;
   $('reportPanel').classList.add('hide');
+  const concl = $('diagConclusion');
+  if (concl) concl.classList.add('hide');
   $('stressBar').style.width = '0%';
   const r = await PS.stressStart({ mode, duration: stressDuration, tempCeiling: stressTemp });
   if (!r || !r.ok) { toast('启动失败: ' + (r && r.error ? r.error : '未知错误')); return; }
@@ -178,6 +204,38 @@ async function startStress() {
 async function stopStress() {
   await PS.stressStop();
   toast('正在停止并生成报告…');
+}
+
+// QUICK DIAG v1: one click = sensible loads, 180s, 88C, then the same stress
+// pipeline produces a report with a plain-language conclusion.
+async function startQuickDiag() {
+  if (stressRunning) { toast('测试进行中，请先停止'); return; }
+  stressDuration = 180;
+  stressTemp = 88;
+  setSeg('durSeg', stressDuration);
+  setSeg('tempSeg', stressTemp);
+  $('ceilingLabel').textContent = stressTemp;
+  ['dgpu', 'igpu', 'cpu', 'fpu', 'mem', 'cache'].forEach((k) => {
+    const el = $('opt' + k[0].toUpperCase() + k.slice(1));
+    if (el) el.checked = (k === 'dgpu' || k === 'cpu');
+  });
+  savePref({ duration: stressDuration, temp: stressTemp,
+    loads: { dgpu: true, igpu: false, cpu: true, fpu: false, mem: false, cache: false } });
+  await startStress();
+}
+
+function copyConclusion() {
+  if (!stressReport || typeof A.explainReport !== 'function') { toast('暂无结论'); return; }
+  const d = A.explainReport(stressReport);
+  const text = [d.headline, '', '证据：', ...d.evidence.map((x) => '- ' + x),
+    '', '建议：', ...d.advice.map((x) => '- ' + x)].join('\n');
+  if (navigator.clipboard && navigator.clipboard.writeText) {
+    navigator.clipboard.writeText(text)
+      .then(() => toast('结论已复制'))
+      .catch(() => toast('复制失败'));
+  } else {
+    toast('当前环境不支持复制');
+  }
 }
 
 function exportReport() {
@@ -222,6 +280,16 @@ function exportReport() {
   stressSamples.forEach((s) => rows.push([s.t, s.gpuW, s.gpuTemp, s.gpuUtil, s.gpuClock, s.cpuLoad,
     s.cpuTempSrc ? s.cpuTemp : '', s.cpuTempSrc || '', s.whole == null ? '' : s.whole,
     s.wholeLow == null ? '' : s.wholeLow, s.wholeHigh == null ? '' : s.wholeHigh, s.wholeTier]));
+  // QUICK DIAG v1.1: keep the plain-language conclusion with the exported data.
+  if (typeof A !== 'undefined' && typeof A.explainReport === 'function') {
+    const d = A.explainReport(r);
+    rows.push([], ['conclusion', 'value'],
+      ['cause', d.cause],
+      ['headline', d.headline],
+      ['whole_confidence', d.wholeConfidence]);
+    d.evidence.forEach((x, i) => rows.push(['evidence_' + (i + 1), x]));
+    d.advice.forEach((x, i) => rows.push(['advice_' + (i + 1), x]));
+  }
   // Reuse csvRow from app.js when present (CSV formula-injection guard).
   const serialize = typeof csvRow === 'function' ? csvRow : (row) => row.map((c) => {
     const v = String(c == null ? '' : c);
@@ -241,7 +309,7 @@ function exportReport() {
 function initStress() {
   // Restore persisted stress-test settings.
   const prefs = loadPrefs();
-  if ([10, 30, 60, 120].includes(Number(prefs.duration))) {
+  if ([10, 30, 60, 120, 180].includes(Number(prefs.duration))) {
     stressDuration = Number(prefs.duration);
   }
   if ([80, 88, 95].includes(Number(prefs.temp))) {
@@ -282,6 +350,11 @@ function initStress() {
   $('btnStressStart').addEventListener('click', startStress);
   $('btnStressStop').addEventListener('click', stopStress);
   $('btnExportReport').addEventListener('click', exportReport);
+  // QUICK DIAG v1
+  const qd = $('btnQuickDiag');
+  if (qd) qd.addEventListener('click', startQuickDiag);
+  const cc = $('btnCopyConclusion');
+  if (cc) cc.addEventListener('click', copyConclusion);
   PS.onStressSample(renderStressSample);
   PS.onStressState((state) => {
     // Intermediate notes (collect warnings etc.) have no running/report field.

@@ -1,6 +1,6 @@
 # WattViz 功耗罗盘
 
-[![Version](https://img.shields.io/badge/version-1.1.0-blue.svg)](https://github.com/i713650HX/wattviz/releases/latest)
+[![Version](https://img.shields.io/badge/version-1.2.0-blue.svg)](https://github.com/i713650HX/wattviz/releases/latest)
 [![Platform](https://img.shields.io/badge/platform-Windows%20x64-lightgrey.svg)](https://github.com/i713650HX/wattviz/releases/latest)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
 
@@ -35,11 +35,10 @@ Windows 在插电状态下不向应用提供系统级功率计。此时 WattViz 
 | 集成显卡 | WebGL 重计算着色器 | 压满核显；**双显卡机器两个 GPU 同时满载** |
 | CPU 全核 | worker_threads 多线程整数运算 | 占满逻辑核心（留一个给采集，避免自饿死） |
 
-- 可选时长（10/30/60/120 秒）、温度上限（80/88/95°C），**达到温度上限自动停止**
+- 可选时长（10/30/60/120/180 秒）、温度上限（80/88/95°C），**达到温度上限自动停止**
 - 实时显示 GPU 功耗/利用率/温度/频率、CPU 负载、整机功耗曲线
 - 结束生成报告：GPU 稳态/峰值功耗、整机稳态/峰值、最高温度、频率回落幅度、结论
-- 可导出 CSV（含逐秒原始数据；整机功耗带 `whole_tier` 列区分实测/估算，并附估算上下限）
-- 附赠独立可视化页 `GPU负载画面.html`：浏览器打开即可观看 WebGL 压满 GPU 的分形画面，随窗口放大自动铺满无黑边
+- 可导出 CSV（含逐秒原始数据、整机功耗 `whole_tier` 等级与估算上下限；末尾附一句话结论、证据与建议）
 
 ### 其他
 - **深色 / 浅色主题**一键切换，图表颜色跟随主题，选择自动保存
@@ -48,6 +47,7 @@ Windows 在插电状态下不向应用提供系统级功率计。此时 WattViz 
 - 电源计划切换、GPU 功率墙调整（需管理员）均可从诊断卡片直接操作
 
 ### 诊断增强（实测优先）
+- **一键诊断 · 3 分钟**：点一下自动选独显 + CPU 全核、跑 180 秒、88°C 上限，结束后给一句人话结论（温度到顶 / 卡在功率墙 / 温度和功率一起压着 / 接近上限 / 稳定），附实测证据、建议动作和「复制结论」按钮；导出的 CSV 末尾也带完整结论。样本不足时只提示重测，不硬猜瓶颈；整机功耗与 CPU 温度按实测/估算/无传感器如实标注。
 - **固件级 CPU 功耗**：装有 LibreHardwareMonitor / OpenHardwareMonitor 时，读取其 RAPL/MSR 的 CPU 封装功耗实测值，替换估算模型中的 CPU 项（标注「固件实测」）；未安装则继续用模型并标注「模型估算」，绝不编造。
 - **唤醒源诊断**：基于 `powercfg` 真实计数器，显示最近唤醒来源与允许唤醒的设备，排查待机掉电。
 - **进程耗电分摊**：按各进程 CPU 时间占比分摊整机功耗，定位耗电大户；明确标注为分摊估算（非独立实测）。
@@ -59,21 +59,21 @@ Windows 在插电状态下不向应用提供系统级功率计。此时 WattViz 
 
 ## 下载与安装
 
-到 [Releases](https://github.com/i713650HX/wattviz/releases/latest) 下载最新的 `WattViz-Setup-<版本>.exe`，双击安装即可（Windows x64）。安装后可创建桌面快捷方式。
+到 [Releases](https://github.com/i713650HX/wattviz/releases/latest) 下载最新的 `WattViz.Setup.<版本>.exe`，双击安装即可（Windows x64）。安装后可创建桌面快捷方式。
 
 本软件**未做代码签名**（个人开发者，无商业证书）。SmartScreen / 浏览器 / 杀毒软件可能提示「未知发布者」，属正常现象。请对照下方 SHA256 校验：一致即文件未被篡改。
 
-### 当前版本校验值（v1.1.0，正式发布）
+### 当前版本校验值（v1.2.0，正式发布）
 
-> 已发布到 GitHub Releases：[v1.1.0](https://github.com/i713650HX/wattviz/releases/tag/v1.1.0)。v1.0.0 为首个稳定版，1.0.0 之前均为 alpha。
+> 已发布到 GitHub Releases：[v1.2.0](https://github.com/i713650HX/wattviz/releases/tag/v1.2.0)。v1.0.0 为首个稳定版，1.0.0 之前均为 alpha。
 
 | 文件 | 大小（字节） | SHA256 |
 | --- | --- | --- |
-| `WattViz.Setup.1.1.0.exe` | 84,332,963 | `30d29f87763c39c66f7cce2552ac068c795e8cacf7ab59c041d89b3b73dfbca9` |
+| `WattViz.Setup.1.2.0.exe` | 84,335,939 | `c1e3ccfcddaa1093f2aacff94930fb27b9bbab709bfabe8709e39a32de6544a8` |
 
 校验方法（PowerShell）：
 ```powershell
-Get-FileHash "WattViz.Setup.1.1.0.exe" -Algorithm SHA256
+Get-FileHash "WattViz.Setup.1.2.0.exe" -Algorithm SHA256
 ```
 
 ## 从源码构建

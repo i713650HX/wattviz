@@ -240,6 +240,18 @@
       </div>
     </section>
 
+    <!-- QUICK DIAG v1: one-click 3 minute diagnosis -->
+    <section class="panel quick-diag-panel" id="quickDiagPanel">
+      <div class="quick-diag-head">
+        <div>
+          <div class="quick-diag-title">一键诊断 · 3 分钟</div>
+          <div class="quick-diag-desc">自动选独显 + CPU 全核、180 秒、88°C 上限，跑完给一句人话结论：到底是温度、功率还是供电在限制性能，附实测证据和改法。</div>
+        </div>
+        <button id="btnQuickDiag" class="primary-btn">开始一键诊断</button>
+      </div>
+      <div class="quick-diag-note">测不到的项会明确标注「估算」或「无传感器」，不编数字。整机实测需拔电走电池计。</div>
+    </section>
+
     <!-- Safety banner -->
     <div class="safety-banner">
       <span class="safety-ico">!</span>
@@ -304,6 +316,7 @@
             <button data-v="30" class="on">30s</button>
             <button data-v="60">60s</button>
             <button data-v="120">120s</button>
+            <button data-v="180">180s</button>
           </div>
         </div>
         <div class="param-item">
@@ -342,6 +355,17 @@
     <!-- Report -->
     <section class="panel report-panel hide" id="reportPanel">
       <div class="panel-head"><div class="panel-title">测试报告 <span class="panel-sub" id="reportReason">--</span></div></div>
+      <!-- QUICK DIAG v1: plain-language conclusion -->
+      <div class="diag-conclusion hide" id="diagConclusion">
+        <div class="diag-concl-head">
+          <span class="diag-concl-tag" id="diagConclTag">一键诊断结论</span>
+          <span class="diag-concl-conf" id="diagConclConf"></span>
+        </div>
+        <div class="diag-concl-line" id="diagConclLine">--</div>
+        <div class="diag-concl-evidence" id="diagConclEvidence"></div>
+        <div class="diag-concl-advice" id="diagConclAdvice"></div>
+        <button id="btnCopyConclusion" class="ghost-btn diag-concl-copy">复制结论</button>
+      </div>
       <div class="verdict" id="reportVerdict">--</div>
       <div class="score-row">
         <div class="score-num"><span id="rScore">--</span><small>/100</small></div>

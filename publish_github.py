@@ -21,7 +21,7 @@ import urllib.parse
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO_NAME = "wattviz"
-VERSION = "1.1.0"
+VERSION = "1.2.0"
 TAG = "v" + VERSION
 INSTALLER = "WattViz Setup " + VERSION + ".exe"          # local build artifact (spaces)
 # GitHub normalizes spaces to dots in release asset names. Use the normalized
@@ -37,8 +37,8 @@ INSTALLER_SEARCH = [
 ]
 REPO_DESC = "WattViz - whole-machine power monitor, performance diagnostics and real full-load stress test for Windows"
 
-RELEASE_BODY = """WattViz v{VERSION} - honest whole-machine power monitoring and real full-load stress testing
-（WattViz v{VERSION} — 诚实的整机功耗监测与真实满载压力测试）
+RELEASE_BODY = """WattViz v{VERSION} - one-click 3-minute bottleneck diagnosis
+（WattViz v{VERSION} — 一键 3 分钟，把性能瓶颈认准）
 
 ## Download（下载）
 - {INSTALLER} — Windows x64, NSIS installer
@@ -54,30 +54,21 @@ Get-FileHash "{INSTALLER}" -Algorithm SHA256
 This app is not code-signed (individual developer, no commercial certificate). SmartScreen / browsers / antivirus may warn - this is expected. Check the SHA256 above: if it matches, the file is unmodified.
 （本软件未做代码签名（个人开发者，无商业证书）。SmartScreen / 浏览器 / 杀毒软件可能提示「未知发布者」，这是正常的。核对上面的 SHA256——一致即未被篡改。）
 
-## About this release（关于此版本）
-WattViz reads what the hardware actually exposes and labels everything else honestly. Every number carries a confidence tier — **exact** (measured), **estimated** (modelled, clearly marked `估算值`), or **unavailable** (`--`). Estimates are never passed off as measurements.
+## What's new in v{VERSION}（本版本新增）
+- **One-click diagnose · 3 minutes**: one button sets dGPU + all-core CPU, 180 s, 88 °C ceiling, then gives a plain-language Chinese conclusion — temperature limit / power wall / both / near limit / stable — with measured evidence, concrete advice and a copy button. Too few samples? It says so and asks for a re-run instead of guessing.
+- **Honest confidence labels**: whole-system power is explicitly `exact` (battery gauge), `estimated` (component sum with low..high range) or `unavailable`; missing CPU temperature sensor is reported as `无传感器`.
+- **Conclusion in CSV export**: exported CSV now appends the full conclusion, evidence and advice after raw samples (formula-injection guarded).
+- **Fixed UAC elevation**: packaged builds no longer pass an empty `-ArgumentList ""` to PowerShell; errors show short Chinese hints instead of raw command lines.
 
-- **Three-tier whole-system power**: exact from the battery fuel gauge when unplugged; on AC (no Windows system wattmeter) it auto-falls back to a transparent component-sum estimate with a low..high range, labelled everywhere; no basis at all shows `--`.
-- **Real-time monitoring**: GPU power/temp/clock/utilization via nvidia-smi, CPU load & package power from firmware sensors when present, battery charge/discharge, power plan.
-- **CPU temperature from real sensors** when available (LibreHardwareMonitor / OpenHardwareMonitor / ACPI), with source shown and an honest "no sensor" state otherwise.
-- **Real full-load stress test**: CUDA PTX kernel for the discrete GPU, WebGL shader for the integrated GPU (both load together on hybrid systems), plus CPU / FPU / memory / cache worker loads. Duration + temperature ceiling with auto-stop, live readouts, report and CSV export. CPU-side loads share one core budget so the collector never starves.
-- **Background recording & long-term history**: hide to tray and keep sampling; hourly/daily/monthly energy rollups; always-on-top mini window; measured vs estimated energy tracked separately.
-- **Diagnostics**: wake-source report (`powercfg`), per-process power share (labelled as share estimate), cost & runtime derived from session energy, source-transparency badges, and external power-meter CSV calibration.
+## Core capabilities（既有能力）
+- **Three-tier whole-system power**: exact when unplugged; on AC a transparent component-sum estimate with low..high range, labelled everywhere; `--` when no basis exists.
+- **Real full-load stress test**: CUDA PTX kernel for dGPU, WebGL shader for iGPU (both together on hybrid systems), plus CPU / FPU / memory / cache loads, thermal auto-stop and duration options (10/30/60/120/180 s).
+- **Real sensors first**: nvidia-smi GPU power/temp/clock, optional firmware CPU package power (LibreHardwareMonitor / OpenHardwareMonitor), CPU temperature from real sensors when available.
+- **Diagnostics & history**: wake-source report (`powercfg`), per-process power share (labelled estimate), cost & runtime derived from session energy, source-transparency badges, external power-meter CSV calibration, tray recording and long-term history.
 - **Local read-only API**: opt-in loopback-only JSON endpoints (`/api/snapshot`, `/api/history`, `/api/health`) — no upload, no telemetry, no external assets.
-- **Themes & persistence**: light/dark themes, saved stress-test settings.
-
-v1.0.0 was the first stable release (all earlier builds were alpha); v1.1.0 adds the competitor-gap features above. Open source under MIT — name and logo reserved.
+- **Dark/light themes**, saved settings, MIT licensed.
 
 Full changelog: CHANGELOG.md. Usage guide: 使用说明.md.
-
-## Features
-- Three-tier power: exact / clearly-labelled estimate / unavailable — never fake a measurement
-- GPU/CPU/battery/power-plan monitoring, firmware CPU package power when available
-- Six-way stress test (dGPU + iGPU + CPU + FPU + MEM + CACHE) with thermal auto-stop
-- Tray + mini window + long-term measured/estimated energy history
-- Wake sources, process share, cost/runtime, power-meter calibration, local read-only API
-- Exportable per-second CSV with data-tier columns
-- Dark/light themes, no external assets, no telemetry, MIT licensed
 """
 
 

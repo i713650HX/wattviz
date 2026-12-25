@@ -10,6 +10,7 @@ const collector = require('./collector');
 const analytics = require('./analytics');
 const historyStore = require('./history-store');
 const { StressManager } = require('./stress-manager');
+const { buildElevateCommand, friendlyElevateError } = require('./elevate');
 
 let win = null;
 let igpuWin = null;
@@ -626,10 +627,9 @@ function isAdmin() {
 ipcMain.handle('is-admin', () => isAdmin());
 ipcMain.handle('restart-admin', async () => {
   if (isAdmin()) return { ok: true, msg: 'already admin' };
-  const exe = app.isPackaged ? process.execPath : process.execPath;
+  const exe = process.execPath;
   const args = app.isPackaged ? '' : '"' + __dirname + '"';
-  const ps = 'Start-Process -FilePath "' + exe + '" -ArgumentList ' +
-    (args ? args : '""') + ' -Verb RunAs';
+  const ps = buildElevateCommand(exe, args);
   try {
     const { execFile } = require('child_process');
     const env = { ...process.env };
@@ -642,7 +642,7 @@ ipcMain.handle('restart-admin', async () => {
     setTimeout(() => app.quit(), 400);
     return { ok: true };
   } catch (e) {
-    return { ok: false, msg: String(e && e.message || e).slice(0, 200) };
+    return friendlyElevateError(e);
   }
 });
 

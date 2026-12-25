@@ -4,6 +4,22 @@ All notable changes to WattViz are documented in this file.
 
 Version scheme: everything before `1.0.0` was an **alpha** pre-release. `1.0.0` is the first stable release.
 
+## [1.2.0] - 2026-12-25 — one-click 3-minute diagnosis (published)
+
+> Released to GitHub Releases as v1.2.0. Focus: turn WattViz into a bottleneck-recognition tool — one click, three minutes, one plain-language conclusion.
+
+### Added
+- **One-click diagnose · 3 minutes** — a single button configures dGPU + all-core CPU, 180 s, 88 °C ceiling and runs the existing stress pipeline. Produces a Chinese one-line conclusion (`temperature` / `power` / `mixed` / `mild` / `stable` / `insufficient`) with measured evidence and concrete advice. Insufficient samples (<4) prompt a re-run instead of guessing.
+- **Honest confidence labels** — whole-system power explicitly distinguished as `exact` (battery fuel gauge), `estimated` (component sum with low..high range), or `unavailable`; missing CPU temperature sensor reported as `无传感器`.
+- **Conclusion in CSV export** — the exported CSV now appends the full conclusion (cause, headline, confidence, evidence, advice) after raw samples, with formula-injection protection.
+- **Copy conclusion button** and disabled state for the quick-diagnose button while a run is active.
+- **Local one-shot delivery script** `install_local.py` (build → asar verification → E-drive copy → silent install → installed verification).
+
+### Fixed
+- **UAC elevation failure on packaged builds** — `restart-admin` used to emit `-ArgumentList ""`, which PowerShell rejects; empty arguments are now omitted entirely and errors are normalized to short Chinese messages instead of dumping the raw command line.
+- **Packaging whitelist** — added the new `elevate.js` root module to `package.json` `build.files`.
+- Removed stale README/usage claims about a `GPU负载画面.html` file that is no longer shipped.
+
 ## [1.1.0] - 2026-12-14 — competitor-gap features (published)
 
 > Released to GitHub Releases as v1.1.0. Adds the features selected from the competitor research. All estimates stay explicitly labelled.
